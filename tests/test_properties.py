@@ -231,7 +231,8 @@ def check(
             assert invoice.amount_minor > 0
         payment_sum = sum(p.amount_minor for p in matched_payments)
         invoice_sum = sum(i.amount_minor for i in matched_invoices)
-        assert abs(payment_sum - invoice_sum) <= config.amount_tolerance_minor
+        percentage = invoice_sum * config.amount_tolerance_bps // 10_000
+        assert abs(payment_sum - invoice_sum) <= max(config.amount_tolerance_minor, percentage)
         assert match.residual_minor == payment_sum - invoice_sum
         assert sorted(match.breakdown) == SIGNALS
         assert 0.0 <= match.score <= 1.0
@@ -263,6 +264,31 @@ def test_invariants_hold_on_adversarial_inputs(data: Inputs) -> None:
     result = reconcile(invoices, payments, config)
     check(invoices, payments, config, result)
     assert reconcile(invoices, payments, config) == result
+
+
+@settings(max_examples=300, deadline=None, database=None)
+@given(inputs(), st.sampled_from([1, 250, 1_000, 3_000, 9_999]))
+def test_invariants_hold_with_a_percentage_tolerance(data: Inputs, bps: int) -> None:
+    """Every match stays within the larger of the absolute and the percentage limit.
+
+    Args:
+        data: Drawn invoices, payments and configuration.
+        bps: The percentage tolerance in basis points.
+    """
+    invoices, payments, drawn = data
+    config = MatchConfig(
+        drawn.amount_tolerance_minor,
+        drawn.date_window_days,
+        drawn.max_group_size,
+        drawn.auto_threshold,
+        drawn.suggest_threshold,
+        drawn.ambiguity_margin,
+        drawn.weights,
+        bps,
+    )
+    result = reconcile(invoices, payments, config)
+    check(invoices, payments, config, result)
+    assert result == reconcile(invoices, payments, config)
 
 
 def test_group_invariants_run_on_many_group_matches() -> None:

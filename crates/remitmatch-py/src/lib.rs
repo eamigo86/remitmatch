@@ -144,6 +144,7 @@ const CONFIG_FIELDS: &[&str] = &[
     "suggest_threshold",
     "ambiguity_margin",
     "weights",
+    "amount_tolerance_bps",
 ];
 
 /// Constructor argument names of the Python class, in order.
@@ -399,6 +400,10 @@ impl PyPayment {
 ///     ambiguity_margin: If the best two candidates differ by less than this, flag ambiguous.
 ///     weights: Relative weight of each signal in the final score; None selects the default
 ///         weights.
+///     amount_tolerance_bps: Percentage amount difference accepted, in basis points of the
+///         invoiced amount (100 is 1 percent), from 0 to 9999; the limit of a match is the
+///         larger of this percentage, rounded down, and amount_tolerance_minor. It comes last
+///         so that positional callers keep working.
 ///
 /// Raises:
 ///     TypeError: An argument has the wrong type.
@@ -416,6 +421,8 @@ struct PyMatchConfig(MatchConfig);
 #[pymethods]
 impl PyMatchConfig {
     #[new]
+    // One parameter per field of the Python signature.
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         amount_tolerance_minor=0,
         date_window_days=30,
@@ -424,6 +431,7 @@ impl PyMatchConfig {
         suggest_threshold=0.60,
         ambiguity_margin=0.05,
         weights=None,
+        amount_tolerance_bps=0,
     ))]
     fn new(
         amount_tolerance_minor: i64,
@@ -433,10 +441,11 @@ impl PyMatchConfig {
         suggest_threshold: f64,
         ambiguity_margin: f64,
         weights: Option<BTreeMap<String, f64>>,
+        amount_tolerance_bps: i64,
     ) -> Self {
         Self(MatchConfig {
             amount_tolerance_minor,
-            amount_tolerance_bps: 0,
+            amount_tolerance_bps,
             date_window_days,
             max_group_size,
             auto_threshold,
@@ -450,6 +459,12 @@ impl PyMatchConfig {
     #[getter]
     fn amount_tolerance_minor(&self) -> i64 {
         self.0.amount_tolerance_minor
+    }
+
+    /// Percentage amount difference accepted, in basis points of the invoiced amount.
+    #[getter]
+    fn amount_tolerance_bps(&self) -> i64 {
+        self.0.amount_tolerance_bps
     }
 
     /// Max days between due date and value date.

@@ -99,6 +99,7 @@ def test_match_config_defaults_follow_the_rfc() -> None:
     """A bare MatchConfig carries the RFC defaults, including the weights."""
     config = MatchConfig()
     assert config.amount_tolerance_minor == 0
+    assert config.amount_tolerance_bps == 0
     assert config.date_window_days == 30
     assert config.max_group_size == 5
     assert config.auto_threshold == 0.90
@@ -118,12 +119,38 @@ def test_match_config_accepts_custom_values() -> None:
         suggest_threshold=0.5,
         ambiguity_margin=0.1,
         weights={"reference": 1.0},
+        amount_tolerance_bps=250,
     )
     assert config.amount_tolerance_minor == 150
+    assert config.amount_tolerance_bps == 250
     assert config.date_window_days == 10
     assert config.max_group_size == 3
     assert config.weights == {"reference": 1.0}
     assert config != MatchConfig()
+
+
+def test_amount_tolerance_bps_is_read_only_and_part_of_equality() -> None:
+    """The percentage tolerance cannot be assigned and distinguishes configurations."""
+    config = MatchConfig(amount_tolerance_bps=100)
+    with pytest.raises(AttributeError):
+        config.amount_tolerance_bps = 5  # type: ignore[misc]
+    assert config == MatchConfig(amount_tolerance_bps=100)
+    assert config != MatchConfig(amount_tolerance_bps=101)
+    assert config != MatchConfig()
+
+
+def test_existing_positional_arguments_keep_their_place() -> None:
+    """The percentage tolerance comes after weights, so positional callers are unaffected."""
+    config = MatchConfig(150, 10, 3, 0.8, 0.5, 0.1, {"reference": 1.0})
+    assert config.amount_tolerance_minor == 150
+    assert config.date_window_days == 10
+    assert config.max_group_size == 3
+    assert config.auto_threshold == 0.8
+    assert config.suggest_threshold == 0.5
+    assert config.ambiguity_margin == 0.1
+    assert config.weights == {"reference": 1.0}
+    assert config.amount_tolerance_bps == 0
+    assert MatchConfig(150, 10, 3, 0.8, 0.5, 0.1, {"reference": 1.0}, 75).amount_tolerance_bps == 75
 
 
 def test_match_exposes_fields_with_enum_members() -> None:
@@ -235,6 +262,7 @@ def test_repr_is_dataclass_style() -> None:
     assert repr(MatchConfig()).startswith(
         "MatchConfig(amount_tolerance_minor=0, date_window_days=30, "
     )
+    assert repr(MatchConfig(amount_tolerance_bps=100)).endswith(", amount_tolerance_bps=100)")
     assert repr(make_match()).startswith("Match(kind=<MatchKind.ONE_TO_ONE: '1:1'>, ")
     assert repr(ReconciliationResult([], ["p1"], [])) == (
         "ReconciliationResult(matches=[], unmatched_payments=['p1'], unmatched_invoices=[])"
@@ -283,6 +311,8 @@ def test_out_of_range_numbers_raise() -> None:
         MatchConfig(date_window_days=-1)
     with pytest.raises(OverflowError):
         MatchConfig(max_group_size=-1)
+    with pytest.raises(OverflowError):
+        MatchConfig(amount_tolerance_bps=2**63)
 
 
 def reconciled_result() -> ReconciliationResult:
@@ -299,6 +329,7 @@ COPYABLE = [
     make_payment(),
     MatchConfig(),
     MatchConfig(amount_tolerance_minor=3, max_group_size=2, weights={"amount": 1.0}),
+    MatchConfig(amount_tolerance_bps=250),
     make_match(),
     ReconciliationResult([make_match()], ["p2"], ["i2"]),
     reconciled_result(),

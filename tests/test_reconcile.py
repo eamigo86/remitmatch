@@ -154,10 +154,36 @@ def test_duplicate_ids_raise_value_error() -> None:
 
 def test_invalid_config_raises_value_error() -> None:
     """A configuration the core rejects is a ValueError."""
+    for bps in (-1, 10_000):
+        with pytest.raises(ValueError, match="amount_tolerance_bps"):
+            reconcile([], [], MatchConfig(amount_tolerance_bps=bps))
+    reconcile([], [], MatchConfig(amount_tolerance_bps=0))
+    reconcile([], [], MatchConfig(amount_tolerance_bps=9_999))
     with pytest.raises(ValueError, match="invalid configuration"):
         reconcile([], [], MatchConfig(auto_threshold=2.0))
     with pytest.raises(ValueError, match="invalid configuration"):
         reconcile([], [], MatchConfig(weights={"unknown": 1.0}))
+
+
+def test_percentage_tolerance_matches_up_to_its_limit() -> None:
+    """One percent of the invoice, 1,000 of 100,000, is accepted and one more is not."""
+    invoices = [inv("i1", "INV-1", 100_000)]
+    config = MatchConfig(amount_tolerance_bps=100)
+    result = reconcile(invoices, [pay("p1", 99_000, "INV-1")], config)
+    assert len(result.matches) == 1
+    assert result.matches[0].residual_minor == -1_000
+    assert result.matches[0].breakdown["amount"] == 0.0
+    assert not reconcile(invoices, [pay("p1", 98_999, "INV-1")], config).matches
+    assert not reconcile(invoices, [pay("p1", 99_000, "INV-1")]).matches
+
+
+def test_percentage_tolerance_of_a_group_uses_the_sum_of_its_invoices() -> None:
+    """A payment 100 under two invoices that add up to 10,000 matches at one percent."""
+    invoices = [inv("i1", "INV-1", 6_000), inv("i2", "INV-2", 4_000)]
+    config = MatchConfig(amount_tolerance_bps=100)
+    result = reconcile(invoices, [pay("p1", 9_900, "INV-1 INV-2")], config)
+    assert [m.kind for m in result.matches] == [MatchKind.ONE_TO_MANY]
+    assert not reconcile(invoices, [pay("p1", 9_899, "INV-1 INV-2")], config).matches
 
 
 @pytest.mark.parametrize("bad", [None, 5, "text", {"i1": 1}, {inv("i1", "INV-1", 1)}])
