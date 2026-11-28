@@ -120,6 +120,13 @@ access, so bind them to a variable before indexing them in a loop.
 | `suggest_threshold` | `0.60` | Score at or above which a match is proposed |
 | `ambiguity_margin` | `0.05` | Two candidates closer than this make the match `ambiguous` |
 | `weights` | `reference` 0.45, `amount` 0.30, `name` 0.15, `date` 0.10 | Relative weight of each signal |
+| `amount_tolerance_bps` | `0` | Accepted difference as a percentage of the invoiced amount, in basis points (100 is 1 %), from 0 to 9999; rounded down, and combined with `amount_tolerance_minor` by taking the larger limit |
+
+The limit of a match is the larger of `amount_tolerance_minor` and the percentage of the
+invoiced amount: the one invoice in a 1:1 or N:1 match, the sum of the invoices in a 1:N match.
+For example, `MatchConfig(amount_tolerance_bps=100)` accepts a payment up to 1,000 minor units
+away from an invoice of 100,000. `amount_tolerance_bps` is the last argument, so code that builds
+`MatchConfig` positionally keeps working.
 
 ## Errors
 
@@ -142,7 +149,7 @@ all of them support `copy` and `pickle`. `reconcile` releases the GIL while it r
 - **Payments without an invoice number** do not match under the default weights: without a
   reference signal the score cannot reach `suggest_threshold`. They stay in
   `unmatched_payments`.
-- **Fees lower the score.** The amount signal falls linearly to 0 at the tolerance limit, so a
+- **Fees lower the score.** The amount signal falls linearly to 0 at the limit of the match, so a
   payment with a fee is often `suggested` rather than `auto`.
 - **Use `scope`.** It keeps companies apart and keeps runs fast: partitions (scope and
   currency) run in parallel, and the thread count follows `RAYON_NUM_THREADS`. Cost still

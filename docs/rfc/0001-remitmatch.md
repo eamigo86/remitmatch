@@ -133,6 +133,8 @@ class MatchConfig:
         suggest_threshold: Score at or above which a match is proposed for review.
         ambiguity_margin: If the best two candidates differ by less than this, flag ambiguous.
         weights: Relative weight of each signal in the final score.
+        amount_tolerance_bps: Percentage amount difference accepted, in basis points of the invoiced amount (100 is 1 %), from 0 to 9999.
+            The limit of a match is the larger of this percentage, rounded down, and amount_tolerance_minor.
     """
 
     amount_tolerance_minor: int = 0
@@ -144,6 +146,7 @@ class MatchConfig:
     weights: dict[str, float] = field(
         default_factory=lambda: {"reference": 0.45, "amount": 0.30, "name": 0.15, "date": 0.10}
     )
+    amount_tolerance_bps: int = 0
 
 
 class MatchKind(Enum):
@@ -254,24 +257,26 @@ The Rust core exposes the same contract as `remitmatch::reconcile(&[Invoice], &[
 The engine works in passes, from safest to most expensive: whatever one pass matches is removed from the next, so the group search only sees what's still unmatched.
 
 1. **Normalize and partition.** References uppercased with spaces and dashes removed; names without accents or company suffixes (S.L., LLC, Inc.). Currency codes are compared case-insensitively. Data is grouped by `(scope, currency)` and the partitions are processed in parallel with rayon (the thread count follows `RAYON_NUM_THREADS`). Candidate generation also runs in parallel inside a partition (the reference scan with its candidates and the 1:1 candidates, in chunks joined in payment order), so one large scope uses every thread; assignment and the counterparty group passes stay sequential, because each anchor depends on the rows taken before it. A partition shares no row with another, so each one keeps its own state; the outcomes are merged in partition order and sorted once, which makes the result independent of thread scheduling.
-2. **Reference pass.** An Aho-Corasick automaton built from the open invoice numbers finds, in a single scan, every invoice each description mentions. Each mentioned invoice is tried alone (amount fits → 1:1) and every subset of 2 to `max_group_size` mentioned invoices is tried together (sum fits → 1:N). Payments that cite the same invoice and add up to it form an N:1. The tolerance applies once, to the group total. A number glued to another digit is not a mention and gets no partial reference score either, so `INV-1` is not found inside `INV-10`; whitespace counts as a boundary. This pass does not apply the date window.
-3. **1:1 candidates.** An index sorted by amount returns only the invoices within tolerance; those are then filtered by date window and scored. This avoids comparing everything against everything. Fuzzy reference similarity is not used for a payment whose reference already names an open invoice exactly.
-4. **1:N groups.** For each unmatched payment: open invoices from the same counterparty (name signal of at least 0.85), within the window and not larger than the payment plus the tolerance. The engine looks for a subset whose sum equals the payment amount ± tolerance, with at most `max_group_size` invoices.
+2. **Reference pass.** An Aho-Corasick automaton built from the open invoice numbers finds, in a single scan, every invoice each description mentions. Each mentioned invoice is tried alone (amount fits → 1:1) and every subset of 2 to `max_group_size` mentioned invoices is tried together (sum fits → 1:N). Payments that cite the same invoice and add up to it form an N:1. The limit applies once, to the group total. A number glued to another digit is not a mention and gets no partial reference score either, so `INV-1` is not found inside `INV-10`; whitespace counts as a boundary. This pass does not apply the date window.
+3. **1:1 candidates.** An index sorted by amount returns only the invoices within the widest limit a payment of that amount allows; each is then checked against its own limit, filtered by date window and scored. This avoids comparing everything against everything. Fuzzy reference similarity is not used for a payment whose reference already names an open invoice exactly.
+4. **1:N groups.** For each unmatched payment: open invoices from the same counterparty (name signal of at least 0.85), within the window and not larger than the payment plus the widest limit it allows. The engine looks for a subset whose sum equals the payment amount ± the limit of that subset, with at most `max_group_size` invoices.
    1. It's a *subset-sum* variant: bounded by a maximum number of candidates (24) and solved with *meet-in-the-middle*; if there are more, the 24 oldest eligible invoices are searched, a group lying beyond them is not found, and at most 32 subsets are kept. The same 24-row limit applies to the invoices a reference mentions.
    2. If more than one subset is valid, the match is flagged `ambiguous`. This holds in every group pass, the reference pass included. A group taken from a truncated pool is also `ambiguous`, because the search was incomplete.
    3. Anchors are taken oldest first (payments by value date), and each anchor chooses among the rows still free after the previous anchors were assigned, instead of one global sort across anchors.
-5. **N:1 groups.** The same in reverse: unmatched payments from the same counterparty (name, window and amount filters mirrored) whose sum equals one invoice amount ± tolerance. A group is proposed only when the sum fits, so partial payments that do not yet add up stay unmatched. Invoices are the anchors, taken oldest first by due date, and each chooses among the payments still free; the 24-row limit and the `ambiguous` rule for truncated pools apply as in step 4.
+5. **N:1 groups.** The same in reverse: unmatched payments from the same counterparty (name, window and amount filters mirrored) whose sum equals one invoice amount ± the limit of that invoice. A group is proposed only when the sum fits, so partial payments that do not yet add up stay unmatched. Invoices are the anchors, taken oldest first by due date, and each chooses among the payments still free; the 24-row limit and the `ambiguous` rule for truncated pools apply as in step 4.
 6. **Global assignment.** All candidates are sorted by score and accepted greedily when none of their ids is already taken. If an anchor's second-best candidate is within `ambiguity_margin`, the status is `ambiguous`, never `auto`. The anchor is the payment for 1:1 and 1:N, and the invoice for N:1. Ambiguity is evaluated per pass. Rows with a non-positive amount never match.
 7. **Final status.** `auto` if the score is at or above `auto_threshold` and not ambiguous; `suggested` if at or above `suggest_threshold`; everything else stays unmatched.
 
 **Skipped work.** Work that cannot reach the suggest threshold, or influence the ambiguity of a match that does, is skipped without changing any result. With every signal but the reference at 1, an anchor with no reference signal scores at most the weighted sum of those signals; when that bound is at or below `suggest_threshold - ambiguity_margin` (0.55 against 0.60 - 0.05 under the defaults) such an anchor cannot be accepted and cannot make another candidate ambiguous. A payment that names an open invoice exactly therefore gets no 1:1 candidates, and a payment (or invoice) that no open invoice (or payment) of the partition names is not searched for a counterparty group. Counterparty names are compared lazily, once per distinct name that is searched. The partial reference search first compares character counts: a similarity of at least 0.8 allows at most `floor(0.2 * (L + 1))` edits for a number of `L` characters, and every edit repairs at most one character missing from the reference.
+
+**Amount limit.** The limit of a match is the larger of `amount_tolerance_minor` and `amount_tolerance_bps` basis points of the invoiced amount, rounded down: the one invoice in a 1:1 or N:1 match, the sum of the invoices in a 1:N match. It is computed in 128-bit integers, never in floats. A search that runs before the invoices are known (the amount index of step 3, the subset search of step 4) uses an upper bound of the limit for that payment, `max(amount_tolerance_minor, ceil(p * bps / (10000 - bps)))` for a payment of amount `p`, and every result is then checked against its exact limit. With `amount_tolerance_bps = 0` the limit is `amount_tolerance_minor` and the results are unchanged.
 
 **Scoring.** A weighted sum of four signals in [0, 1], also returned individually in `breakdown`. The weighted sum is divided by the sum of the weights:
 
 | Signal | How it's computed | Default weight |
 | --- | --- | --- |
 | Reference | 1 if the exact number appears; partial if a sliding window of the reference has a normalized Damerau-Levenshtein similarity of at least 0.8 (numbers shorter than 4 characters get no partial score) | 0.45 |
-| Amount | 1 if exact; decreases linearly to 0 at the tolerance limit | 0.30 |
+| Amount | 1 if exact; decreases linearly to 0 at the limit of the match | 0.30 |
 | Name | Jaro-Winkler on normalized names | 0.15 |
 | Date | 1 within 3 days of the due date; decreases linearly to the end of the window | 0.10 |
 
@@ -319,7 +324,7 @@ A synthetic data generator with a known solution serves both the accuracy tests 
 
 **Tests**
 
-- Property tests (proptest in Rust, hypothesis in Python): no id appears in two matches; every group's sum respects the tolerance; currencies and scopes never cross.
+- Property tests (proptest in Rust, hypothesis in Python): no id appears in two matches; every match respects its limit; currencies and scopes never cross.
 - Golden cases: small hand-written files for each match type and each edge case.
 - Precision and recall against the generator's solution, per match type.
 
@@ -371,7 +376,7 @@ If week 4 runs long, 0.1.0 ships with 1:1 and 1:N only, and N:1 moves to 0.2.0.
 
 - [x] Reserve the name by publishing an empty 0.0.1 on PyPI and crates.io (done 2026-11-24)
 - [ ] Default scoring weights: tune them with the generator data. With the current defaults, a payment without a reference signal can score at most 0.55, below the 0.60 suggest threshold, and an amount at the tolerance limit scores 0. For groups the same ceiling applies: a group found only by counterparty has no reference signal and scores at most 0.55 under the defaults, so the counterparty passes only produce matches for a partly mentioned group or with custom weights or thresholds
-- [ ] Percentage amount tolerance is listed in Scope v1, but `MatchConfig` has no field for it yet
+- [x] Percentage amount tolerance: `MatchConfig.amount_tolerance_bps`, in basis points of the invoiced amount and combined with the absolute tolerance by taking the larger limit (done 2026-11-28)
 - [ ] Decide whether a match with only a partial (misspelled) reference may be `auto` or must stay `suggested`; today it can be `auto` when the other signals are strong (for example invoice INV-2024-001 and reference INV-2024-010)
 - [ ] Short or purely numeric invoice numbers (for example 7 or 100) can be found inside unrelated text such as an amount, and an exact amount plus a close date is then enough for `auto`
 - [ ] The candidate pass still scores every same-amount pair when the reference signal can matter; the partial reference search is prefiltered by character counts but remains a sliding window for the pairs that pass the filter (4,000 invoices sharing one amount in one scope take about 0.2 s)
