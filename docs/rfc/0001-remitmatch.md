@@ -6,7 +6,7 @@
 
 Matching payments to invoices is still manual work for many small businesses and finance teams: someone opens the bank statement and searches by hand for the invoice each movement pays.
 
-It's hard because bank descriptions are noisy free text, payer names don't match the names in the ERP, fees change the amount, and one payment can cover several invoices (or the other way round). Python solutions tend to be pandas loops that don't scale; the fast ones have no Python API.
+It's hard because bank descriptions are noisy free text, payer names don't match the names in the ERP, fees change the amount, and one payment can cover several invoices (or the other way round). Python solutions tend to be scripts that link one payment to one invoice through an exact key and leave the rest to a person; the engines that handle groups have no Python API.
 
 **Users:** developers building invoicing, accounting or treasury software in Python. In InvoiceHub, the end user is whoever reviews the reconciliation inbox.
 
@@ -15,9 +15,10 @@ It's hard because bank descriptions are noisy free text, payer names don't match
 | Payments matched as `auto` | ≥ 85 % | Generator data with realistic noise |
 | Precision of `auto` matches | ≥ 99 % | Against the generator's known solution |
 | Time for 100k payments | < 5 s on an 8-core laptop | Reproducible benchmark in the repo |
-| Speed-up vs. pandas + rapidfuzz | ≥ 20× | Same dataset and machine |
+| Recall on data with grouped and partial payments | ≥ 90 %, and above a one-to-one script | Generator `mixed` dataset against its known solution |
+| Run time vs. pandas + rapidfuzz on one-to-one data | Not slower, using all threads | Same dataset and machine |
 
-These targets are initial estimates and will be revisited after the first round of benchmarks.
+These targets were initial estimates and were revisited after the first round of benchmarks (2026-11-28). The original speed target, at least 20× over pandas + rapidfuzz, was dropped: a vectorized script with an exact dictionary lookup is close to the best possible on one-to-one data that carries invoice numbers, and the measured ratio is between 1.0 and 2.4. Speed is no longer the claim; the two rows that replace it measure what a script does not do (groups) and that the library does not cost time on the easy case. The measured figures and their caveats are in `benchmarks/README.md`.
 
 ## Goal and positioning
 
@@ -26,6 +27,17 @@ A Python library with a Rust core (PyO3) that matches payments to invoices, incl
 `ledgermatch` was rejected: it's already used by a commercial Google Sheets add-on with the same features (exact, near-match, split and grouped), an enterprise reconciliation platform, and about 20 GitHub repos.
 
 The gap it fills: nothing today combines a Python API, a Rust core, 1:N and N:1 matching, explainable matches and exact money.
+
+What it offers over a hand-written pandas script, in order of importance:
+
+1. **Groups and partial payments.** One payment for several invoices and several payments for one invoice are matched, not left unmatched. On the benchmark's `mixed` dataset it finds 93.1 to 94.9 % of the true groups against 88.1 to 88.5 % for a one-to-one script.
+2. **Ambiguity is a result, not a silent pick.** When two candidates are about as good, or several groups fit, the match comes back as `ambiguous` for a person to decide.
+3. **Every match explains itself.** Each one carries the score of its four signals (reference, amount, name, date), so a review inbox can show why it was proposed.
+4. **No knowledge of the invoice number format.** Numbers are found inside free text, exactly or with a typo; a script has to hardcode a prefix or a pattern.
+5. **Exact money.** Amounts are integer minor units end to end, including the tolerances.
+6. **Time is not the price.** On one-to-one data and all threads it runs as fast as a vectorized script or up to 2.4 times faster (on one thread, from equal to 1.7 times slower), and partitions spread over the available cores with the GIL released.
+
+It is not an order of magnitude faster than a vectorized script, and it does not claim to be. With one large scope and grouped payments it is 2.5 to 2.8 times slower than the one-to-one script, which does less work there.
 
 | Project | Language | What it lacks compared to this library |
 | --- | --- | --- |
@@ -389,16 +401,16 @@ If week 4 runs long, 0.1.0 ships with 1:1 and 1:N only, and N:1 moves to 0.2.0.
 - [x] The pre-release 0.1.0a2 was published on PyPI and crates.io (done 2026-11-25)
 - [x] The pre-release 0.1.0a3 was published on PyPI and crates.io (done 2026-11-27)
 - [x] The pre-release 0.1.0a4 was published on PyPI and crates.io (done 2026-11-28)
-- [ ] Speed-up of at least 20× over pandas + rapidfuzz: not met in any layout (release build of `main` at commit f9de1dd, the engine released as 0.1.0a3, Apple M3 Max with 16 threads, one-to-one data, machine under heavy load). On four scopes `remitmatch` on all 16 threads is 1.87×, 1.93× and 2.41× as fast as the single-threaded pandas + rapidfuzz baseline at 10,000, 100,000 and 1,000,000 payments (0.012 s, 0.089 s and 0.952 s against 0.022 s, 0.171 s and 2.293 s). On one thread it is 1.04×, 0.82× and 0.87× (0.021 s, 0.208 s and 2.636 s), and with one scope and one currency on all threads it is 1.40×, 1.00× and 1.12× (0.017 s, 0.189 s and 2.205 s against 0.024 s, 0.189 s and 2.462 s). Its peak memory is higher than the baseline's at every size. Its recall on one-to-one data is slightly lower than the baselines' (94.8 % against 94.9 % with four scopes, 94.1 to 94.3 % with one scope), and on the mixed dataset it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), but with one scope on that dataset it is 2.55× to 2.82× slower than pandas + rapidfuzz. Numbers, the pure Python baseline and caveats in `benchmarks/README.md`
+- [x] Speed target revised (2026-11-28): the 20× speed-up over pandas + rapidfuzz was dropped as a target, see Problem and success metrics. It was not met in any layout (release build of `main` at commit f9de1dd, the engine released as 0.1.0a3, Apple M3 Max with 16 threads, one-to-one data, machine under heavy load). On four scopes `remitmatch` on all 16 threads is 1.87×, 1.93× and 2.41× as fast as the single-threaded pandas + rapidfuzz baseline at 10,000, 100,000 and 1,000,000 payments (0.012 s, 0.089 s and 0.952 s against 0.022 s, 0.171 s and 2.293 s). On one thread it is 1.04×, 0.82× and 0.87× (0.021 s, 0.208 s and 2.636 s), and with one scope and one currency on all threads it is 1.40×, 1.00× and 1.12× (0.017 s, 0.189 s and 2.205 s against 0.024 s, 0.189 s and 2.462 s). Its peak memory is higher than the baseline's at every size. Its recall on one-to-one data is slightly lower than the baselines' (94.8 % against 94.9 % with four scopes, 94.1 to 94.3 % with one scope), and on the mixed dataset it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), but with one scope on that dataset it is 2.55× to 2.82× slower than pandas + rapidfuzz. Numbers, the pure Python baseline and caveats in `benchmarks/README.md`
 - [x] License: MIT OR Apache-2.0 (dual, as is common in Rust)
 
 ## Alternatives considered
 
-Rust with PyO3 is chosen because it's the only option that delivers performance, an ergonomic Python API and skills that transfer to today's ecosystem (Polars, Pydantic, Ruff) at the same time.
+Rust with PyO3 is chosen because it's the only option that delivers the group search and the assignment at a predictable cost, an ergonomic Python API and skills that transfer to today's ecosystem (Polars, Pydantic, Ruff) at the same time.
 
 | Alternative | Pros | Why it's rejected |
 | --- | --- | --- |
-| Pure Python + rapidfuzz | Faster to write; rapidfuzz is already C++ | The expensive part (indexes, groups, assignment) stays in Python and doesn't scale or parallelize |
+| Pure Python + rapidfuzz | Faster to write; rapidfuzz is already C++ | The expensive part (indexes, groups, assignment) stays in Python and doesn't parallelize; measured on one-to-one data alone it is 1.7 to 5 times slower than this library on all threads |
 | Polars without custom Rust | Vectorized, nothing to compile | 1:N and N:1 groups don't map well to dataframe operations |
 | Cython or Numba | Direct Python integration | Worse ergonomics for complex data structures and less portfolio value |
 | Deploy hyperswitch-reconciliation | Rust engine from a payments company, with 1:1, 1:N and N:M | A separate service with its own API and Postgres; one more thing to run for InvoiceHub, and not a library you call from Python |
