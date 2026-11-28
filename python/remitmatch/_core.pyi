@@ -207,6 +207,10 @@ class MatchConfig:
         ambiguity_margin: If the best two candidates differ by less than this, flag ambiguous.
         weights: Relative weight of each signal in the final score; None selects the default
             weights.
+        amount_tolerance_bps: Percentage amount difference accepted, in basis points of the
+            invoiced amount (100 is 1 percent), from 0 to 9999; the limit of a match is the
+            larger of this percentage, rounded down, and amount_tolerance_minor. It comes last
+            so that positional callers keep working.
 
     Raises:
         TypeError: An argument has the wrong type.
@@ -222,10 +226,15 @@ class MatchConfig:
         suggest_threshold: float = 0.60,
         ambiguity_margin: float = 0.05,
         weights: dict[str, float] | None = None,
+        amount_tolerance_bps: int = 0,
     ) -> MatchConfig: ...
     @property
     def amount_tolerance_minor(self) -> int:
         """Absolute amount difference accepted (e.g. bank fees)."""
+
+    @property
+    def amount_tolerance_bps(self) -> int:
+        """Percentage amount difference accepted, in basis points of the invoiced amount."""
 
     @property
     def date_window_days(self) -> int:
