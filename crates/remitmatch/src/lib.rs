@@ -7,10 +7,11 @@
 //! The reference passes look for invoice numbers inside the payment reference: a payment
 //! that names several invoices whose amounts add up is a 1:N match, and several payments
 //! that name one invoice and add up to it are an N:1 match. The candidate pass scores the
-//! invoices whose amount is within tolerance and whose due date is inside the date window.
+//! invoices whose amount is within the limit and whose due date is inside the date window.
+//! The limit is the larger of the absolute tolerance and a percentage of the invoiced amount.
 //! Groups are also searched by counterparty when the reference does not name them: the
 //! open invoices (or payments) of a similar payer, inside the date window, whose amounts add
-//! up to the payment (or invoice) within tolerance.
+//! up to the payment (or invoice) within the limit.
 //! Payments and invoices only match inside the same scope and currency; those partitions are
 //! processed in parallel with rayon (the thread count follows `RAYON_NUM_THREADS`), and the
 //! result never depends on the number of threads.
@@ -86,6 +87,14 @@ pub struct Payment {
 pub struct MatchConfig {
     /// Absolute amount difference accepted, in minor units (for example bank fees).
     pub amount_tolerance_minor: i64,
+    /// Percentage amount difference accepted, in basis points of the invoiced amount
+    /// (100 is 1 %); from 0 to 9,999, and 0 disables it.
+    ///
+    /// The invoiced amount is that of the one invoice in a 1:1 or N:1 match and the sum of
+    /// the invoices in a 1:N match, and the percentage limit is that amount times this value
+    /// over 10,000, rounded down. A match is accepted when its amount difference is within
+    /// the larger of this limit and [`MatchConfig::amount_tolerance_minor`].
+    pub amount_tolerance_bps: i64,
     /// Maximum number of days between due date and value date.
     pub date_window_days: u32,
     /// Maximum invoices (1:N) or payments (N:1) in one group; below 2 disables groups.
@@ -114,6 +123,7 @@ impl Default for MatchConfig {
         .collect();
         Self {
             amount_tolerance_minor: 0,
+            amount_tolerance_bps: 0,
             date_window_days: 30,
             max_group_size: 5,
             auto_threshold: 0.90,
@@ -287,7 +297,9 @@ impl std::error::Error for Error {}
 /// one payment for several invoices, or several payments for one invoice, as named in
 /// [`MatchKind`]; a group never exceeds [`MatchConfig::max_group_size`], and a value below
 /// 2 disables groups. A group is only proposed when the payments add up to the invoices
-/// within [`MatchConfig::amount_tolerance_minor`], applied once to the group total. Rows
+/// within the limit of the match, applied once to the group total: the larger of
+/// [`MatchConfig::amount_tolerance_minor`] and [`MatchConfig::amount_tolerance_bps`] of the
+/// invoiced amount. Rows
 /// whose amount is not positive never match. Payments and invoices only match inside the
 /// same scope and currency (compared case-insensitively). Weights missing from
 /// [`MatchConfig::weights`] count as zero.
@@ -297,7 +309,8 @@ impl std::error::Error for Error {}
 /// Returns [`Error::DuplicateInvoiceId`] or [`Error::DuplicatePaymentId`] when an
 /// identifier repeats, [`Error::InvalidConfig`] when the configuration is out of range
 /// (thresholds outside 0 to 1, a suggest threshold above the auto threshold, a negative
-/// tolerance or margin, an unknown or negative weight, or weights that sum to zero), and
+/// tolerance or margin, a percentage tolerance outside 0 to 9,999 basis points, an unknown or
+/// negative weight, or weights that sum to zero), and
 /// [`Error::ReferenceIndex`] when the reference index cannot be built.
 ///
 /// # Examples

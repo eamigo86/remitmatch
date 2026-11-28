@@ -17,7 +17,7 @@ pub(crate) const GROUP_SUBSET_LIMIT: usize = 32;
 pub(crate) fn find_subsets(
     amounts: &[i64],
     target: i64,
-    tolerance: u64,
+    tolerance: u128,
     max_size: usize,
     limit: usize,
 ) -> Vec<Vec<usize>> {
@@ -26,8 +26,10 @@ pub(crate) fn find_subsets(
         // A subset has at least two amounts, and most pools hold one.
         return Vec::new();
     }
-    let low = i128::from(target) - i128::from(tolerance);
-    let high = i128::from(target) + i128::from(tolerance);
+    // Half the range of `i128` is far above any limit the engine derives from `i64` amounts.
+    let tolerance = i128::try_from(tolerance).unwrap_or(i128::MAX / 2);
+    let low = i128::from(target) - tolerance;
+    let high = i128::from(target) + tolerance;
     if cannot_reach(pool, max_size, low, high) {
         return Vec::new();
     }
@@ -125,7 +127,7 @@ mod tests {
     fn brute_force(
         amounts: &[i64],
         target: i64,
-        tolerance: u64,
+        tolerance: u128,
         max_size: usize,
     ) -> BTreeSet<Vec<usize>> {
         (0u32..1 << amounts.len())
@@ -137,7 +139,7 @@ mod tests {
             .filter(|subset| (2..=max_size).contains(&subset.len()))
             .filter(|subset| {
                 let sum: i128 = subset.iter().map(|&i| i128::from(amounts[i])).sum();
-                sum.abs_diff(i128::from(target)) <= u128::from(tolerance)
+                sum.abs_diff(i128::from(target)) <= tolerance
             })
             .collect()
     }
@@ -223,7 +225,7 @@ mod tests {
         let both = [i64::MAX, i64::MAX];
         assert!(find_subsets(&both, i64::MAX, 0, 2, 32).is_empty());
         assert_eq!(
-            find_subsets(&both, i64::MAX, i64::MAX.unsigned_abs(), 2, 32),
+            find_subsets(&both, i64::MAX, u128::from(i64::MAX.unsigned_abs()), 2, 32),
             vec![vec![0, 1]]
         );
     }
@@ -243,7 +245,7 @@ mod tests {
     fn find_subsets_reference(
         amounts: &[i64],
         target: i64,
-        tolerance: u64,
+        tolerance: u128,
         max_size: usize,
         limit: usize,
     ) -> Vec<Vec<usize>> {
@@ -264,8 +266,9 @@ mod tests {
         let left_subsets = subsets_of(left);
         let mut right_subsets = subsets_of(right);
         right_subsets.sort_unstable();
-        let low = i128::from(target) - i128::from(tolerance);
-        let high = i128::from(target) + i128::from(tolerance);
+        let tolerance = i128::try_from(tolerance).unwrap();
+        let low = i128::from(target) - tolerance;
+        let high = i128::from(target) + tolerance;
         let mut found = Vec::new();
         for &(left_sum, left_size, left_mask) in &left_subsets {
             let start = right_subsets.partition_point(|&(sum, ..)| sum < low - left_sum);
@@ -316,7 +319,7 @@ mod tests {
         fn the_result_and_its_order_match_the_previous_search(
             amounts in prop::collection::vec(-40i64..80, 0..27),
             target in -50i64..400,
-            tolerance in 0u64..8,
+            tolerance in 0u128..8,
             max_size in 0usize..8,
             limit in 0usize..40,
         ) {
@@ -332,7 +335,7 @@ mod tests {
         fn matches_brute_force_on_small_pools(
             amounts in prop::collection::vec(1i64..60, 0..11),
             target in 0i64..250,
-            tolerance in 0u64..6,
+            tolerance in 0u128..6,
             max_size in 0usize..7,
         ) {
             let expected = brute_force(&amounts, target, tolerance, max_size);

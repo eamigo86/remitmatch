@@ -12,8 +12,8 @@ use rayon::prelude::*;
 use crate::fasthash::{FastMap, FastSet};
 use crate::normalize::{Reference, normalize_name, normalize_reference};
 use crate::score::{
-    EPS, LazyCounts, Signals, Weights, amount_signal, breakdown, date_signal,
-    fuzzy_reference_signal_with, meets, name_signal, weighted_score,
+    EPS, LazyCounts, Signals, Weights, amount_signal, breakdown, date_signal, effective_limit,
+    fuzzy_reference_signal_with, meets, name_signal, search_bound, weighted_score,
 };
 use crate::subset::{GROUP_CANDIDATE_LIMIT, GROUP_SUBSET_LIMIT, find_subsets};
 use crate::{
@@ -139,8 +139,10 @@ struct Engine<'a> {
     payments: &'a [Payment],
     config: &'a MatchConfig,
     weights: Weights,
-    /// Amount tolerance as an unsigned value; validated to be non-negative.
+    /// Absolute amount tolerance as an unsigned value; validated to be non-negative.
     tolerance: u64,
+    /// Percentage amount tolerance in basis points; validated to be below 10,000.
+    bps: u64,
     invoice_number: Vec<String>,
     invoice_name: Names,
     payment_reference: Vec<Reference>,
@@ -492,6 +494,7 @@ fn reconcile_validated(
         config,
         weights: Weights::from_map(&config.weights),
         tolerance: u64::try_from(config.amount_tolerance_minor).unwrap_or(0),
+        bps: u64::try_from(config.amount_tolerance_bps).unwrap_or(0),
         invoice_number_counts: (0..invoices.len()).map(|_| LazyCounts::default()).collect(),
         invoice_number,
         invoice_name,
@@ -666,6 +669,12 @@ fn validate_config(config: &MatchConfig) -> Result<(), Error> {
             config.amount_tolerance_minor
         ));
     }
+    if !(0..10_000).contains(&config.amount_tolerance_bps) {
+        return invalid(format!(
+            "amount_tolerance_bps must be between 0 and 9999, got {}",
+            config.amount_tolerance_bps
+        ));
+    }
     for (key, weight) in &config.weights {
         if !SIGNALS.contains(&key.as_str()) {
             return invalid(format!("weights has unknown signal {key:?}"));
@@ -816,11 +825,23 @@ impl Engine<'_> {
             .sum()
     }
 
-    /// Scores a set of payments against a set of invoices with the given reference signal.
+    /// Returns the exact limit of the amount difference of a match whose invoices add up to
+    /// `invoiced`.
+    fn limit(&self, invoiced: i128) -> u128 {
+        effective_limit(self.tolerance, self.bps, invoiced)
+    }
+
+    /// Returns the limit searches use for a payment of `payment` before the invoices are known.
+    fn bound(&self, payment: i64) -> u128 {
+        search_bound(self.tolerance, self.bps, payment)
+    }
+
+    /// Scores a set of payments against a set of invoices with the given reference signal, or
+    /// returns `None` when their totals differ by more than the limit of the match.
     ///
-    /// The amount signal reads the difference of the two totals; the name signal is the
-    /// minimum and the date signal the mean over every payment-invoice pair. `truncated`
-    /// marks a group found in a pool that had to be cut.
+    /// The amount signal reads the difference of the two totals against that limit; the name
+    /// signal is the minimum and the date signal the mean over every payment-invoice pair.
+    /// `truncated` marks a group found in a pool that had to be cut.
     fn candidate(
         &self,
         anchor: Anchor,
@@ -828,11 +849,14 @@ impl Engine<'_> {
         invoices: Members,
         reference: f64,
         truncated: bool,
-    ) -> Candidate {
+    ) -> Option<Candidate> {
         let (pay_rows, inv_rows) = (payments.as_slice(), invoices.as_slice());
-        let diff = self
-            .payment_total(pay_rows)
-            .abs_diff(self.invoice_total(inv_rows));
+        let invoiced = self.invoice_total(inv_rows);
+        let diff = self.payment_total(pay_rows).abs_diff(invoiced);
+        let limit = self.limit(invoiced);
+        if diff > limit {
+            return None;
+        }
         let (mut name, mut date) = (1.0_f64, 0.0_f64);
         for &p in pay_rows {
             for &i in inv_rows {
@@ -846,22 +870,18 @@ impl Engine<'_> {
         }
         let signals = Signals {
             reference,
-            // Only sets whose difference fits the tolerance reach this point.
-            amount: amount_signal(
-                u64::try_from(diff).unwrap_or(u64::MAX),
-                self.config.amount_tolerance_minor,
-            ),
+            amount: amount_signal(diff, limit),
             name,
             date: date / (pay_rows.len() * inv_rows.len()) as f64,
         };
-        Candidate {
+        Some(Candidate {
             anchor,
             payments,
             invoices,
             score: weighted_score(&signals, &self.weights),
             signals,
             truncated,
-        }
+        })
     }
 
     /// Scores the 1:1 candidate of payment `p` and invoice `i`, or returns `None` when it
@@ -879,11 +899,11 @@ impl Engine<'_> {
             Members::One(i),
             reference,
             false,
-        );
+        )?;
         (!ignorable(candidate.score, self.config, self.least_accepted)).then_some(candidate)
     }
 
-    /// Returns the subsets of `rows` whose amounts add up to `target` within the tolerance.
+    /// Returns the subsets of `rows` whose amounts add up to `target` within `tolerance`.
     ///
     /// `amount` reads a row's amount. Each subset lists ascending input indices; at most
     /// `max_group_size` rows per subset, none when that is below 2. Only the first
@@ -894,6 +914,7 @@ impl Engine<'_> {
         rows: &[usize],
         amount: impl Fn(usize) -> i64,
         target: i64,
+        tolerance: u128,
     ) -> (Vec<Vec<usize>>, bool) {
         let max_size = self.config.max_group_size;
         if max_size < 2 {
@@ -902,20 +923,14 @@ impl Engine<'_> {
         let truncated = rows.len() > GROUP_CANDIDATE_LIMIT;
         let rows = &rows[..rows.len().min(GROUP_CANDIDATE_LIMIT)];
         let amounts: Vec<i64> = rows.iter().map(|&r| amount(r)).collect();
-        let groups = find_subsets(
-            &amounts,
-            target,
-            self.tolerance,
-            max_size,
-            GROUP_SUBSET_LIMIT,
-        )
-        .into_iter()
-        .map(|subset| {
-            let mut group: Vec<usize> = subset.into_iter().map(|k| rows[k]).collect();
-            group.sort_unstable();
-            group
-        })
-        .collect();
+        let groups = find_subsets(&amounts, target, tolerance, max_size, GROUP_SUBSET_LIMIT)
+            .into_iter()
+            .map(|subset| {
+                let mut group: Vec<usize> = subset.into_iter().map(|k| rows[k]).collect();
+                group.sort_unstable();
+                group
+            })
+            .collect();
         (groups, truncated)
     }
 
@@ -985,21 +1000,18 @@ impl Engine<'_> {
         mentioned.dedup();
         let mut candidates = Vec::new();
         for &i in &mentioned {
-            let diff = self.payments[p]
-                .amount_minor
-                .abs_diff(self.invoices[i].amount_minor);
-            if diff <= self.tolerance {
-                candidates.extend(self.single_candidate(p, i, 1.0));
-            }
+            candidates.extend(self.single_candidate(p, i, 1.0));
         }
         let pool = oldest(mentioned.clone(), |i| self.invoices[i].due_date);
+        let amount = self.payments[p].amount_minor;
         let (groups, truncated) = self.fitting_groups(
             &pool,
             |i| self.invoices[i].amount_minor,
-            self.payments[p].amount_minor,
+            amount,
+            self.bound(amount),
         );
         for group in groups {
-            candidates.push(self.candidate(
+            candidates.extend(self.candidate(
                 Anchor::Payment(p),
                 Members::One(p),
                 Members::Many(group),
@@ -1030,26 +1042,27 @@ impl Engine<'_> {
         let mut candidates = Vec::new();
         for (i, payments) in naming {
             let pool = oldest(payments, |p| self.payments[p].value_date);
+            let amount = self.invoices[i].amount_minor;
             let (groups, truncated) = self.fitting_groups(
                 &pool,
                 |p| self.payments[p].amount_minor,
-                self.invoices[i].amount_minor,
+                amount,
+                self.limit(i128::from(amount)),
             );
             for group in groups {
-                let c = self.candidate(
+                candidates.extend(self.candidate(
                     Anchor::Invoice(i),
                     Members::Many(group),
                     Members::One(i),
                     1.0,
                     truncated,
-                );
-                candidates.push(c);
+                ));
             }
         }
         candidates
     }
 
-    /// Scores the open invoices within the amount tolerance and the date window.
+    /// Scores the open invoices within the amount limit and the date window.
     ///
     /// `open` is sorted by amount, so a binary search bounds the invoices to look at.
     /// A payment that already mentions an invoice exactly gets no fuzzy reference signal.
@@ -1066,9 +1079,11 @@ impl Engine<'_> {
         let pay = &self.payments[payment];
         // Shared by the invoices this payment is compared with; counted at most once.
         let reference_counts = LazyCounts::default();
-        let tolerance = self.config.amount_tolerance_minor;
-        let low = pay.amount_minor.saturating_sub(tolerance);
-        let high = pay.amount_minor.saturating_add(tolerance);
+        // An upper bound of the limit of every invoice that can fit; the exact limit is checked
+        // when the candidate is scored.
+        let bound = i64::try_from(self.bound(pay.amount_minor)).unwrap_or(i64::MAX);
+        let low = pay.amount_minor.saturating_sub(bound);
+        let high = pay.amount_minor.saturating_add(bound);
         let start = open.partition_point(|&(amount, _)| amount < low);
         let end = open.partition_point(|&(amount, _)| amount <= high);
         open[start..end]
@@ -1138,7 +1153,8 @@ impl Engine<'_> {
             }
             let mut candidates = Vec::new();
             let pay = &self.payments[p];
-            let limit = i128::from(pay.amount_minor) + i128::from(self.tolerance);
+            let bound = i128::try_from(self.bound(pay.amount_minor)).unwrap_or(i128::MAX / 2);
+            let limit = i128::from(pay.amount_minor) + bound;
             let pool = similar
                 .get(self.payment_name.get(p))
                 .iter()
@@ -1156,18 +1172,21 @@ impl Engine<'_> {
                 })
                 .collect();
             let pool = oldest(pool, |i| self.invoices[i].due_date);
-            let (groups, truncated) =
-                self.fitting_groups(&pool, |i| self.invoices[i].amount_minor, pay.amount_minor);
+            let (groups, truncated) = self.fitting_groups(
+                &pool,
+                |i| self.invoices[i].amount_minor,
+                pay.amount_minor,
+                self.bound(pay.amount_minor),
+            );
             for group in groups {
                 let reference = self.mention_share(mentions, &[p], &group);
-                let c = self.candidate(
+                candidates.extend(self.candidate(
                     Anchor::Payment(p),
                     Members::One(p),
                     Members::Many(group),
                     reference,
                     truncated,
-                );
-                candidates.push(c);
+                ));
             }
             self.assign(candidates, state);
         }
@@ -1209,7 +1228,8 @@ impl Engine<'_> {
             }
             let mut candidates = Vec::new();
             let inv = &self.invoices[i];
-            let limit = i128::from(inv.amount_minor) + i128::from(self.tolerance);
+            let exact = self.limit(i128::from(inv.amount_minor));
+            let limit = i128::from(inv.amount_minor) + i128::try_from(exact).unwrap_or_default();
             let pool = similar
                 .get(self.invoice_name.get(i))
                 .iter()
@@ -1227,18 +1247,21 @@ impl Engine<'_> {
                 })
                 .collect();
             let pool = oldest(pool, |p| self.payments[p].value_date);
-            let (groups, truncated) =
-                self.fitting_groups(&pool, |p| self.payments[p].amount_minor, inv.amount_minor);
+            let (groups, truncated) = self.fitting_groups(
+                &pool,
+                |p| self.payments[p].amount_minor,
+                inv.amount_minor,
+                exact,
+            );
             for group in groups {
                 let reference = self.mention_share(mentions, &group, &[i]);
-                let c = self.candidate(
+                candidates.extend(self.candidate(
                     Anchor::Invoice(i),
                     Members::Many(group),
                     Members::One(i),
                     reference,
                     truncated,
-                );
-                candidates.push(c);
+                ));
             }
             self.assign(candidates, state);
         }
@@ -1316,10 +1339,11 @@ impl Engine<'_> {
                 (1, _) => MatchKind::OneToMany,
                 _ => MatchKind::ManyToOne,
             };
-            // The difference is within the tolerance, which is a non-negative i64.
+            // A percentage limit of a group of huge amounts is not an `i64`: saturate rather
+            // than report a residual of 0.
+            let residual = self.payment_total(pay_rows) - self.invoice_total(inv_rows);
             let residual =
-                i64::try_from(self.payment_total(pay_rows) - self.invoice_total(inv_rows))
-                    .unwrap_or_default();
+                i64::try_from(residual.clamp(i64::MIN.into(), i64::MAX.into())).unwrap_or_default();
             state.found.push((
                 pay_rows.first().copied().unwrap_or_default(),
                 Match {

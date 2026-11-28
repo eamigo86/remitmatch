@@ -427,6 +427,20 @@ fn every_invalid_config_class_is_rejected_with_the_field_name() {
             },
         ),
         (
+            "amount_tolerance_bps",
+            MatchConfig {
+                amount_tolerance_bps: -1,
+                ..MatchConfig::default()
+            },
+        ),
+        (
+            "amount_tolerance_bps",
+            MatchConfig {
+                amount_tolerance_bps: 10_000,
+                ..MatchConfig::default()
+            },
+        ),
+        (
             "weights",
             MatchConfig {
                 weights: weights(&[("reference", 1.0), ("colour", 1.0)]),
@@ -1277,4 +1291,242 @@ fn a_payment_naming_an_invoice_that_does_not_fit_still_matches_an_unnamed_one() 
     assert_eq!(r.matches[0].status, MatchStatus::Auto);
     assert!(close(r.matches[0].breakdown.reference, 0.0));
     assert_eq!(r.unmatched_invoices, vec!["i1"]);
+}
+
+// Percentage amount tolerance. The limit of a match is the larger of the absolute tolerance
+// and `amount_tolerance_bps` basis points of the invoiced amount, rounded down.
+
+fn percent(bps: i64, absolute: i64) -> MatchConfig {
+    MatchConfig {
+        amount_tolerance_minor: absolute,
+        amount_tolerance_bps: bps,
+        ..MatchConfig::default()
+    }
+}
+
+/// Weights that score the amount, the name and the date only, with thresholds low enough for a
+/// match whose amount is at its limit (amount signal 0): the score is then 0.4.
+fn percent_without_reference(bps: i64) -> MatchConfig {
+    MatchConfig {
+        amount_tolerance_bps: bps,
+        weights: weights(&[("amount", 0.6), ("name", 0.2), ("date", 0.2)]),
+        suggest_threshold: 0.3,
+        auto_threshold: 0.9,
+        ..MatchConfig::default()
+    }
+}
+
+#[test]
+fn the_edge_values_of_the_percentage_tolerance_are_valid() {
+    for bps in [0, 1, 9_999] {
+        assert!(reconcile(&[], &[], &percent(bps, 0)).is_ok(), "{bps}");
+    }
+}
+
+#[test]
+fn a_percentage_alone_matches_a_one_to_one_difference_up_to_its_limit() {
+    // 1 % of 100,000 is 1,000.
+    let invoices = [inv("i1", "INV-1", 100_000)];
+    let inside = run(&invoices, &[pay("p1", 99_000, "INV-1")], &percent(100, 0));
+    assert_eq!(inside.matches.len(), 1);
+    assert_eq!(inside.matches[0].residual_minor, -1_000);
+    assert!(close(inside.matches[0].breakdown.amount, 0.0));
+    let above = run(&invoices, &[pay("p1", 101_000, "INV-1")], &percent(100, 0));
+    assert_eq!(above.matches.len(), 1);
+    assert_eq!(above.matches[0].residual_minor, 1_000);
+    // One minor unit more, on either side, is out; so is the same case without percentage.
+    for amount in [98_999, 101_001] {
+        let r = run(&invoices, &[pay("p1", amount, "INV-1")], &percent(100, 0));
+        assert!(r.matches.is_empty(), "{amount}");
+        assert_eq!(r.unmatched_payments, vec!["p1"]);
+    }
+    let off = run(&invoices, &[pay("p1", 99_000, "INV-1")], &percent(0, 0));
+    assert!(off.matches.is_empty());
+}
+
+#[test]
+fn the_percentage_limit_is_taken_from_the_invoice_and_rounds_down() {
+    // 1 % of 999 is 9.99, which rounds down to 9.
+    let invoices = [inv("i1", "INV-1", 999)];
+    let inside = run(&invoices, &[pay("p1", 990, "INV-1")], &percent(100, 0));
+    assert_eq!(inside.matches.len(), 1);
+    let outside = run(&invoices, &[pay("p1", 989, "INV-1")], &percent(100, 0));
+    assert!(outside.matches.is_empty());
+    // The base is the invoice, not the payment: 1 % of the invoice 10,000 is 100, so a payment
+    // of 9,900 fits, while 1 % of the payment is only 99.
+    let invoices = [inv("i1", "INV-1", 10_000)];
+    let low = run(&invoices, &[pay("p1", 9_900, "INV-1")], &percent(100, 0));
+    assert_eq!(low.matches.len(), 1);
+    let lower = run(&invoices, &[pay("p1", 9_899, "INV-1")], &percent(100, 0));
+    assert!(lower.matches.is_empty());
+}
+
+#[test]
+fn the_amount_signal_falls_linearly_to_zero_at_the_percentage_limit() {
+    let r = run(
+        &[inv("i1", "INV-1", 100_000)],
+        &[pay("p1", 99_750, "INV-1")],
+        &percent(100, 0),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert!(close(r.matches[0].breakdown.amount, 0.75));
+}
+
+#[test]
+fn the_larger_of_the_absolute_and_the_percentage_limit_wins() {
+    // Absolute 500 against 1 % of 10,000 = 100: the absolute limit wins.
+    let invoices = [inv("i1", "INV-1", 10_000)];
+    let config = percent(100, 500);
+    let inside = run(&invoices, &[pay("p1", 9_500, "INV-1")], &config);
+    assert_eq!(inside.matches.len(), 1);
+    assert!(close(inside.matches[0].breakdown.amount, 0.0));
+    let outside = run(&invoices, &[pay("p1", 9_499, "INV-1")], &config);
+    assert!(outside.matches.is_empty());
+    // Absolute 50 against 1 % of 100,000 = 1,000: the percentage wins.
+    let invoices = [inv("i1", "INV-1", 100_000)];
+    let config = percent(100, 50);
+    let inside = run(&invoices, &[pay("p1", 99_250, "INV-1")], &config);
+    assert_eq!(inside.matches.len(), 1);
+    assert!(close(inside.matches[0].breakdown.amount, 0.25));
+    let outside = run(&invoices, &[pay("p1", 98_999, "INV-1")], &config);
+    assert!(outside.matches.is_empty());
+}
+
+#[test]
+fn a_percentage_matches_a_one_to_one_candidate_found_without_a_reference() {
+    let invoices = [inv("i1", "OTHER", 100_000)];
+    let config = percent_without_reference(100);
+    for amount in [99_500, 100_500, 99_000, 101_000] {
+        let r = run(&invoices, &[pay("p1", amount, "thanks")], &config);
+        assert_eq!(r.matches.len(), 1, "{amount}");
+        assert_eq!(r.matches[0].kind, MatchKind::OneToOne);
+    }
+    for amount in [98_999, 101_001] {
+        let r = run(&invoices, &[pay("p1", amount, "thanks")], &config);
+        assert!(r.matches.is_empty(), "{amount}");
+    }
+}
+
+#[test]
+fn a_percentage_matches_a_one_to_many_group_named_by_the_payment() {
+    // The invoices add up to 10,000: the limit is 1 % of that, 100.
+    let invoices = [inv("i1", "INV-1", 6_000), inv("i2", "INV-2", 4_000)];
+    let config = percent(100, 0);
+    for (amount, residual) in [(9_900, -100), (10_100, 100), (10_000, 0)] {
+        let r = run(&invoices, &[pay("p1", amount, "INV-1 INV-2")], &config);
+        assert_eq!(r.matches.len(), 1, "{amount}");
+        assert_eq!(r.matches[0].kind, MatchKind::OneToMany);
+        assert_eq!(r.matches[0].residual_minor, residual);
+    }
+    // 10,101 is inside the search range (1 % of the payment is 101) but outside the limit
+    // of the group (100), and 9,899 is outside both.
+    for amount in [10_101, 9_899] {
+        let r = run(&invoices, &[pay("p1", amount, "INV-1 INV-2")], &config);
+        assert!(r.matches.is_empty(), "{amount}");
+        assert_eq!(r.unmatched_invoices, vec!["i1", "i2"]);
+    }
+    let off = run(
+        &invoices,
+        &[pay("p1", 9_900, "INV-1 INV-2")],
+        &percent(0, 0),
+    );
+    assert!(off.matches.is_empty());
+}
+
+#[test]
+fn the_percentage_of_a_one_to_many_group_uses_the_sum_of_its_invoices() {
+    // The payment is exact for i1 + i3 (20,000, limit 200) and 150 under i1 + i2 (10,000,
+    // limit 100): only the first group fits.
+    let invoices = [
+        inv("i1", "INV-1", 6_000),
+        inv("i2", "INV-2", 4_000),
+        inv("i3", "INV-3", 14_000),
+    ];
+    let r = run(
+        &invoices,
+        &[pay("p1", 19_850, "INV-1 INV-2 INV-3")],
+        &percent(100, 0),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].invoice_ids, vec!["i1", "i3"]);
+    assert_eq!(r.matches[0].residual_minor, -150);
+}
+
+#[test]
+fn a_percentage_matches_a_many_to_one_group_named_by_the_payments() {
+    // The invoice is 10,000: the limit is 0.5 % of it, 50.
+    let invoices = [inv("i1", "INV-1", 10_000)];
+    let config = percent(50, 0);
+    for (second, residual) in [(5_950, -50), (6_050, 50), (6_000, 0)] {
+        let r = run(
+            &invoices,
+            &[pay("p1", 4_000, "INV-1"), pay("p2", second, "INV-1")],
+            &config,
+        );
+        assert_eq!(r.matches.len(), 1, "{second}");
+        assert_eq!(r.matches[0].kind, MatchKind::ManyToOne);
+        assert_eq!(r.matches[0].residual_minor, residual);
+    }
+    for second in [5_949, 6_051] {
+        let r = run(
+            &invoices,
+            &[pay("p1", 4_000, "INV-1"), pay("p2", second, "INV-1")],
+            &config,
+        );
+        assert!(r.matches.is_empty(), "{second}");
+    }
+}
+
+#[test]
+fn a_percentage_matches_a_group_found_by_counterparty() {
+    let config = percent_without_reference(100);
+    // One payment for two invoices of the same payer: limit 1 % of 10,000 = 100.
+    let invoices = [inv("i1", "A", 6_000), inv("i2", "B", 4_000)];
+    for amount in [9_950, 10_050] {
+        let r = run(&invoices, &[pay("p1", amount, "thanks")], &config);
+        assert_eq!(r.matches.len(), 1, "{amount}");
+        assert_eq!(r.matches[0].kind, MatchKind::OneToMany);
+    }
+    for amount in [9_899, 10_101] {
+        let r = run(&invoices, &[pay("p1", amount, "thanks")], &config);
+        assert!(r.matches.is_empty(), "{amount}");
+    }
+    // Two payments for one invoice: limit 1 % of 10,000 = 100.
+    let invoices = [inv("i1", "A", 10_000)];
+    for total in [9_950, 10_050] {
+        let r = run(
+            &invoices,
+            &[pay("p1", 4_000, "x"), pay("p2", total - 4_000, "y")],
+            &config,
+        );
+        assert_eq!(r.matches.len(), 1, "{total}");
+        assert_eq!(r.matches[0].kind, MatchKind::ManyToOne);
+    }
+    for total in [9_899, 10_101] {
+        let r = run(
+            &invoices,
+            &[pay("p1", 4_000, "x"), pay("p2", total - 4_000, "y")],
+            &config,
+        );
+        assert!(r.matches.is_empty(), "{total}");
+    }
+}
+
+#[test]
+fn a_percentage_near_the_i64_limit_does_not_overflow() {
+    // 0.01 % of i64::MAX is far above 1: the payment 1,000,000 under the invoice fits.
+    let invoice = i64::MAX;
+    let r = run(
+        &[inv("i1", "INV-1", invoice)],
+        &[pay("p1", invoice - 1_000_000, "INV-1")],
+        &percent(1, 0),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].residual_minor, -1_000_000);
+    let wide = run(
+        &[inv("i1", "INV-1", invoice)],
+        &[pay("p1", 1, "INV-1")],
+        &percent(9_999, 0),
+    );
+    assert!(wide.matches.is_empty());
 }

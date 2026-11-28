@@ -13,6 +13,9 @@ pub(crate) const EPS: f64 = 1e-9;
 /// Days around the due date that still score a perfect date signal.
 const DATE_GRACE_DAYS: i64 = 3;
 
+/// Basis points in one whole: 10,000 of them make 100 %.
+const BPS_SCALE: u128 = 10_000;
+
 /// Minimum fuzzy similarity that counts as a partial reference signal.
 const FUZZY_FLOOR: f64 = 0.8;
 
@@ -48,16 +51,46 @@ impl Weights {
     }
 }
 
-/// Scores the amount difference: 1 when exact, linear down to 0 at the tolerance.
-pub(crate) fn amount_signal(diff: u64, tolerance: i64) -> f64 {
+/// Returns the largest amount difference accepted for a match whose invoices add up to
+/// `invoiced`: the larger of `absolute` and `bps` basis points of `invoiced`, rounded down.
+///
+/// Integer arithmetic in 128 bits: it cannot overflow for sums of `i64` amounts. A
+/// non-positive `invoiced` has no percentage limit.
+pub(crate) fn effective_limit(absolute: u64, bps: u64, invoiced: i128) -> u128 {
+    let absolute = u128::from(absolute);
+    if bps == 0 {
+        return absolute;
+    }
+    let invoiced = u128::try_from(invoiced).unwrap_or(0);
+    absolute.max(invoiced * u128::from(bps) / BPS_SCALE)
+}
+
+/// Returns a difference that every amount fitting a payment of `payment` stays within, for
+/// searches that run before the invoices are known; each result is then checked against
+/// [`effective_limit`].
+///
+/// An invoiced amount `s` fits when `|payment - s|` is at most `bps` basis points of `s`;
+/// solving for `s` gives at most `payment * bps / (10,000 - bps)`, rounded up. `bps` is below
+/// 10,000.
+pub(crate) fn search_bound(absolute: u64, bps: u64, payment: i64) -> u128 {
+    let absolute = u128::from(absolute);
+    if bps == 0 {
+        return absolute;
+    }
+    let payment = u128::try_from(payment).unwrap_or(0);
+    absolute.max((payment * u128::from(bps)).div_ceil(BPS_SCALE - u128::from(bps)))
+}
+
+/// Scores the amount difference: 1 when exact, linear down to 0 at the `limit` of the match.
+pub(crate) fn amount_signal(diff: u128, limit: u128) -> f64 {
     if diff == 0 {
         return 1.0;
     }
-    match u64::try_from(tolerance) {
-        // u64 to f64 loses precision only above 2^53 minor units, far beyond real amounts.
-        Ok(t) if t > 0 => (1.0 - diff as f64 / t as f64).max(0.0),
-        _ => 0.0,
+    if limit == 0 {
+        return 0.0;
     }
+    // The conversion loses precision only above 2^53 minor units, far beyond real amounts.
+    (1.0 - diff as f64 / limit as f64).max(0.0)
 }
 
 /// Scores two already normalized names with Jaro-Winkler; 0 when either is empty.
@@ -282,6 +315,8 @@ pub(crate) fn meets(score: f64, threshold: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn day(d: u32) -> NaiveDate {
@@ -298,6 +333,82 @@ mod tests {
         assert!(close(amount_signal(0, 100), 1.0));
         assert!(close(amount_signal(25, 100), 0.75));
         assert!(close(amount_signal(100, 100), 0.0));
+    }
+
+    #[test]
+    fn the_limit_is_the_larger_of_the_absolute_and_the_percentage_limit() {
+        // 1 % of 10,000 is 100.
+        assert_eq!(effective_limit(0, 100, 10_000), 100);
+        assert_eq!(effective_limit(50, 100, 10_000), 100);
+        assert_eq!(effective_limit(500, 100, 10_000), 500);
+        assert_eq!(effective_limit(500, 0, 10_000), 500);
+        assert_eq!(effective_limit(0, 0, 10_000), 0);
+    }
+
+    #[test]
+    fn the_percentage_limit_rounds_down() {
+        assert_eq!(effective_limit(0, 100, 999), 9);
+        assert_eq!(effective_limit(0, 1, 9_999), 0);
+        assert_eq!(effective_limit(0, 1, 10_000), 1);
+        assert_eq!(effective_limit(0, 9_999, 1), 0);
+    }
+
+    #[test]
+    fn the_percentage_limit_does_not_overflow_near_the_i64_limit() {
+        let big = i128::from(i64::MAX);
+        assert_eq!(
+            effective_limit(0, 9_999, big),
+            9_223_372_036_854_775_807 * 9_999 / 10_000
+        );
+        let group = 5 * big;
+        assert_eq!(
+            effective_limit(0, 9_999, group),
+            5 * 9_223_372_036_854_775_807 * 9_999 / 10_000
+        );
+        assert_eq!(effective_limit(u64::MAX, 9_999, 1), u128::from(u64::MAX));
+    }
+
+    #[test]
+    fn the_search_bound_covers_the_exact_limit_of_every_fitting_amount() {
+        // A payment of 9,900 fits invoiced amounts down to 9,801 and up to 10,000 at 1 %.
+        assert_eq!(search_bound(0, 100, 9_900), 100);
+        assert_eq!(search_bound(0, 0, 9_900), 0);
+        assert_eq!(search_bound(70, 0, 9_900), 70);
+        assert_eq!(search_bound(70, 100, 9_900), 100);
+        assert_eq!(search_bound(500, 100, 9_900), 500);
+        let big = i64::MAX;
+        assert_eq!(
+            search_bound(0, 9_999, big),
+            u128::from(big.unsigned_abs()) * 9_999
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn a_fitting_amount_is_always_inside_the_search_bound(
+            absolute in 0..=1_000_000u64,
+            bps in 0..=9_999u64,
+            payment in 1..=i64::MAX,
+            invoiced in 1..=i64::MAX,
+        ) {
+            let diff = i128::from(payment).abs_diff(i128::from(invoiced));
+            if diff <= effective_limit(absolute, bps, i128::from(invoiced)) {
+                prop_assert!(diff <= search_bound(absolute, bps, payment));
+            }
+        }
+
+        #[test]
+        fn a_fitting_amount_near_the_payment_is_inside_the_search_bound(
+            absolute in 0..=1000u64,
+            bps in 0..=9_999u64,
+            payment in 1..=100_000i64,
+            invoiced in 1..=200_000i64,
+        ) {
+            let diff = i128::from(payment).abs_diff(i128::from(invoiced));
+            if diff <= effective_limit(absolute, bps, i128::from(invoiced)) {
+                prop_assert!(diff <= search_bound(absolute, bps, payment));
+            }
+        }
     }
 
     #[test]

@@ -436,6 +436,7 @@ impl PyMatchConfig {
     ) -> Self {
         Self(MatchConfig {
             amount_tolerance_minor,
+            amount_tolerance_bps: 0,
             date_window_days,
             max_group_size,
             auto_threshold,
