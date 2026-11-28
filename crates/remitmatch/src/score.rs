@@ -19,6 +19,12 @@ const FUZZY_FLOOR: f64 = 0.8;
 /// Shortest invoice number (in characters) eligible for fuzzy matching.
 const FUZZY_MIN_LEN: usize = 4;
 
+/// Longest invoice number, in characters after normalization, searched for misspelled.
+///
+/// Longer numbers are still found when a reference holds them verbatim; they just take no part
+/// in the partial search, whose cost grows with the square of the length.
+pub(crate) const FUZZY_MAX_LEN: usize = 64;
+
 /// The four raw signals of one candidate, each in the range 0 to 1.
 pub(crate) struct Signals {
     pub(crate) reference: f64,
@@ -143,7 +149,8 @@ impl LazyCounts {
 
 /// Finds the best approximate occurrence of `number` inside `reference`.
 ///
-/// Both arguments are normalized. Returns 0 when `number` occurs exactly: the caller only
+/// Both arguments are normalized. Returns 0 for a number shorter than [`FUZZY_MIN_LEN`] or longer
+/// than [`FUZZY_MAX_LEN`] characters, and when `number` occurs exactly: the caller only
 /// gets here for payments with no accepted mention, so an exact occurrence was rejected by
 /// the digit-boundary rule and names a different, longer number. Otherwise returns the best
 /// similarity when it reaches the floor, else 0.
@@ -163,7 +170,7 @@ pub(crate) fn fuzzy_reference_signal_with(
     counts: Option<(&LazyCounts, &LazyCounts)>,
 ) -> f64 {
     let n = number.chars().count();
-    if n < FUZZY_MIN_LEN || reference.contains(number) {
+    if !(FUZZY_MIN_LEN..=FUZZY_MAX_LEN).contains(&n) || reference.contains(number) {
         return 0.0;
     }
     if let Some((number_counts, reference_counts)) = counts
@@ -411,6 +418,17 @@ mod tests {
             reference,
             Some((&LazyCounts::default(), &LazyCounts::default())),
         )
+    }
+
+    #[test]
+    fn a_number_is_searched_misspelled_up_to_the_length_limit_and_not_beyond() {
+        for (len, found) in [(FUZZY_MAX_LEN, true), (FUZZY_MAX_LEN + 1, false)] {
+            let number = "1234567890".repeat(7)[..len].to_owned();
+            let reference = format!("PAGO {}X", &number[..len - 1]);
+            let score = counted(&number, &reference);
+            assert_eq!(score > 0.0, found, "{len} characters scored {score}");
+            assert_eq!(fuzzy_reference_signal(&number, &reference) > 0.0, found);
+        }
     }
 
     #[test]
