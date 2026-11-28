@@ -151,6 +151,10 @@ all of them support `copy` and `pickle`. `reconcile` releases the GIL while it r
   0.18 s, and 400,000 rows in one scope about 0.8 s. Through Python with Arrow tables,
   1,000,000 payments in four scopes take about 0.9 s on all threads and about 2.8 s on one,
   and in one scope about 2 s on all threads.
+- **Long numbers and names.** After normalization, an invoice number longer than 64
+  characters is matched only when a payment reference contains it exactly, never when it is
+  misspelled, and a counterparty name is compared on its first 128 characters only. Fields
+  within these limits are not affected.
 - **Threads and fork.** `reconcile` runs on a thread pool whose size follows
   `RAYON_NUM_THREADS`. A process forked after its parent already called `reconcile` (Celery
   prefork, gunicorn preload, `multiprocessing` with `fork`) runs it sequentially, because the
