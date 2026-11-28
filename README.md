@@ -5,6 +5,17 @@ including split and grouped payments (1:1, 1:N and N:1), and explains every matc
 per-signal score. Remittance matching is the accounts-receivable term for linking an
 incoming payment to the invoices it settles.
 
+What it gives you over a hand-written pandas script:
+
+- **Grouped and partial payments** are matched instead of being left for a person.
+- **Ambiguous cases are flagged**, not silently resolved.
+- **Every match explains itself** with the score of its four signals.
+- **Invoice numbers are found in free text** without telling it their format.
+- **Amounts are exact integers** end to end.
+
+On one-to-one data and all cores it runs as fast as a vectorized script, up to 2.4 times
+faster and not an order of magnitude; see [Benchmarks](#benchmarks).
+
 **Status:** alpha. `0.1.0a4` is the current pre-release. The API may still change before
 `0.1.0`, and accuracy has only been measured on synthetic data, so read
 [Before you rely on it](#before-you-rely-on-it) first.
@@ -253,7 +264,7 @@ C stream and each value is copied once into the core structs. The core itself is
 
 ## Benchmarks
 
-With the data spread over several scopes, `remitmatch` on all 16 threads of the test machine is 1.87 to 2.41 times faster than pandas + rapidfuzz and 2.14 to 5.08 times faster than pure Python on one-to-one data. On one thread it is about equal to pandas + rapidfuzz at 10,000 payments (0.96 times as long) and 1.22 and 1.15 times slower at 100,000 and 1,000,000, and still 1.19 to 1.84 times faster than pure Python. With one large scope it is 1.40, 1.00 and 1.12 times as fast as pandas + rapidfuzz on all threads. On data with grouped and partial payments it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), and is 1.58, 1.11 and 1.61 times as fast as pandas + rapidfuzz with four scopes but 2.55 to 2.82 times slower with one scope. The target of 20 times over pandas + rapidfuzz is not met in any layout (the best ratio is 2.41), and the peak memory of `remitmatch` is higher than that of pandas + rapidfuzz at every size.
+With the data spread over several scopes, `remitmatch` on all 16 threads of the test machine is 1.87 to 2.41 times faster than pandas + rapidfuzz and 2.14 to 5.08 times faster than pure Python on one-to-one data. On one thread it is about equal to pandas + rapidfuzz at 10,000 payments (0.96 times as long) and 1.22 and 1.15 times slower at 100,000 and 1,000,000, and still 1.19 to 1.84 times faster than pure Python. With one large scope it is 1.40, 1.00 and 1.12 times as fast as pandas + rapidfuzz on all threads. On data with grouped and partial payments it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), and is 1.58, 1.11 and 1.61 times as fast as pandas + rapidfuzz with four scopes but 2.55 to 2.82 times slower with one scope. It is not an order of magnitude faster than a vectorized script (the best ratio measured is 2.41), and the peak memory of `remitmatch` is higher than that of pandas + rapidfuzz at every size.
 
 `remitmatch` was compared with two ways of doing the same job in Python on the same synthetic data: a pure Python baseline (standard library only) and a pandas + rapidfuzz baseline. Both are one-to-one matchers written for this benchmark and made as fast as a plain formulation reasonably gets; both run on one thread. `remitmatch` is measured twice, on all 16 threads of the machine (rayon's default) and restricted to one thread (`RAYON_NUM_THREADS=1`). Time is the matching call alone, including the conversion of the answer to groups of ids; peak memory is the whole process. The figures are for a release build of `main` at commit `f9de1dd`, the engine released as `0.1.0a3`; `0.1.0a2` is slower.
 
