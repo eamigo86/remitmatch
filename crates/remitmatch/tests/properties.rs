@@ -71,8 +71,10 @@ fn config_strategy() -> impl Strategy<Value = MatchConfig> {
         Just(None),
         (0.0..=1.0f64, 0.0..=1.0f64, 0.0..=1.0f64, 0.0..=1.0f64).prop_map(Some),
     ];
+    // Amounts are at most 40, so a percentage only matters from 250 basis points up.
+    let bps = prop_oneof![Just(0i64), 0..=9_999i64, 250..=3_000i64];
     (
-        0..=5i64,
+        (0..=5i64, bps),
         0..=60u32,
         0.0..=1.0f64,
         0.0..=1.0f64,
@@ -81,9 +83,10 @@ fn config_strategy() -> impl Strategy<Value = MatchConfig> {
         0..=4usize,
     )
         .prop_map(
-            |(tolerance, window, a, b, margin, weights, max_group_size)| {
+            |((tolerance, bps), window, a, b, margin, weights, max_group_size)| {
                 let mut config = MatchConfig {
                     amount_tolerance_minor: tolerance,
+                    amount_tolerance_bps: bps,
                     date_window_days: window,
                     max_group_size,
                     auto_threshold: a.max(b),
@@ -203,7 +206,9 @@ fn check(
             prop_assert!(i.amount_minor > 0);
             invoice_sum += i128::from(i.amount_minor);
         }
-        prop_assert!(payment_sum.abs_diff(invoice_sum) <= config.amount_tolerance_minor as u128);
+        let percentage = invoice_sum as u128 * config.amount_tolerance_bps as u128 / 10_000;
+        let limit = percentage.max(config.amount_tolerance_minor as u128);
+        prop_assert!(payment_sum.abs_diff(invoice_sum) <= limit);
         prop_assert_eq!(i128::from(m.residual_minor), payment_sum - invoice_sum);
         let keys: Vec<&str> = m.breakdown.iter().map(|(name, _)| name).collect();
         prop_assert_eq!(keys, vec!["amount", "date", "name", "reference"]);
@@ -260,6 +265,32 @@ proptest! {
         let result = result.unwrap();
         check(&invoices, &payments, &config, &result)?;
         prop_assert_eq!(Ok(result), reconcile(&invoices, &payments, &config));
+    }
+}
+
+/// Percentage amount tolerance with no effect: amounts are at most 40 and groups at most 4
+/// rows, so 62 basis points of an invoiced amount is always below 1 and rounds down to 0.
+/// The search still looks further than the exact limit, and must give the result of a
+/// configuration without a percentage.
+fn zero_percentage_input() -> impl Strategy<Value = (Vec<Invoice>, Vec<Payment>, MatchConfig, i64)>
+{
+    (input_strategy(), 0..=62i64)
+        .prop_map(|((invoices, payments, config), bps)| (invoices, payments, config, bps))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_percentage_limit_that_rounds_to_zero_changes_nothing(
+        (invoices, payments, config, bps) in zero_percentage_input()
+    ) {
+        let off = MatchConfig { amount_tolerance_bps: 0, ..config.clone() };
+        let on = MatchConfig { amount_tolerance_bps: bps, ..config };
+        prop_assert_eq!(
+            reconcile(&invoices, &payments, &on),
+            reconcile(&invoices, &payments, &off)
+        );
     }
 }
 
