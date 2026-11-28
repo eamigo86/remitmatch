@@ -32,6 +32,11 @@ const COMPANY_SUFFIXES: &[&str] = &[
     "ab",
 ];
 
+/// Longest normalized counterparty name, in characters; the rest is ignored.
+///
+/// Name similarity costs the product of the two lengths, so a very long name would stall a batch.
+pub(crate) const NAME_MAX_CHARS: usize = 128;
+
 /// Normalized free text plus the positions where whitespace was removed.
 pub(crate) struct Reference {
     /// Uppercased text without whitespace or dashes.
@@ -76,6 +81,7 @@ pub(crate) fn normalize_reference(input: &str) -> Reference {
 /// Normalizes a counterparty name: no accents, lowercase, no punctuation or company suffix.
 ///
 /// The last remaining token is never stripped, so a name that is only a suffix survives.
+/// A name longer than [`NAME_MAX_CHARS`] characters is cut to that length.
 pub(crate) fn normalize_name(input: &str) -> String {
     let cleaned: String = input
         .nfd()
@@ -88,7 +94,11 @@ pub(crate) fn normalize_name(input: &str) -> String {
     while tokens.len() > 1 && tokens.last().is_some_and(|t| COMPANY_SUFFIXES.contains(t)) {
         tokens.pop();
     }
-    tokens.join(" ")
+    let name = tokens.join(" ");
+    match name.char_indices().nth(NAME_MAX_CHARS) {
+        Some((end, _)) => name[..end].to_owned(),
+        None => name,
+    }
 }
 
 #[cfg(test)]
@@ -165,5 +175,27 @@ mod tests {
     #[test]
     fn empty_name_is_empty() {
         assert_eq!(normalize_name(" . "), "");
+    }
+
+    #[test]
+    fn a_name_of_the_limit_is_kept_whole_and_a_longer_one_is_cut() {
+        let at_limit = "b".repeat(NAME_MAX_CHARS);
+        assert_eq!(normalize_name(&at_limit), at_limit);
+        let longer = format!("{at_limit}c");
+        assert_eq!(normalize_name(&longer), at_limit);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_on_a_character_boundary() {
+        for unit in ["ж", "日"] {
+            for chars in [NAME_MAX_CHARS - 1, NAME_MAX_CHARS, NAME_MAX_CHARS + 1, 300] {
+                let name = normalize_name(&unit.repeat(chars));
+                assert_eq!(
+                    name,
+                    unit.repeat(chars.min(NAME_MAX_CHARS)),
+                    "{unit} x {chars}"
+                );
+            }
+        }
     }
 }
