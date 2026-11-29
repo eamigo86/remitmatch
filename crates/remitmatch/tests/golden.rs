@@ -1530,3 +1530,106 @@ fn a_percentage_near_the_i64_limit_does_not_overflow() {
     );
     assert!(wide.matches.is_empty());
 }
+
+/// Tolerance of 15 minor units, defaults otherwise.
+fn tolerant_config() -> MatchConfig {
+    MatchConfig {
+        amount_tolerance_minor: 15,
+        ..MatchConfig::default()
+    }
+}
+
+#[test]
+fn two_identical_payments_naming_one_invoice_are_ambiguous() {
+    let r = run(
+        &[inv("i1", "INV-0001", 1_000)],
+        &[pay("p1", 1_000, "INV-0001"), pay("p2", 1_000, "INV-0001")],
+        &tolerant_config(),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].kind, MatchKind::OneToOne);
+    assert_eq!(r.matches[0].payment_ids, vec!["p1"]);
+    assert_eq!(r.matches[0].status, MatchStatus::Ambiguous);
+    assert_eq!(r.unmatched_payments, vec!["p2"]);
+}
+
+#[test]
+fn an_invoice_claimed_by_a_group_and_by_a_single_payment_is_ambiguous() {
+    let r = run(
+        &[inv("i1", "INV-0001", 1_000), inv("i2", "INV-0002", 500)],
+        &[
+            pay("p1", 1_500, "INV-0001 INV-0002"),
+            pay("p2", 1_000, "INV-0001"),
+        ],
+        &tolerant_config(),
+    );
+    assert_eq!(r.matches.len(), 1);
+    let m = &r.matches[0];
+    assert_eq!(m.kind, MatchKind::OneToMany);
+    assert_eq!(m.payment_ids, vec!["p1"]);
+    assert_eq!(m.status, MatchStatus::Ambiguous);
+    assert_eq!(r.unmatched_payments, vec!["p2"]);
+}
+
+#[test]
+fn a_payment_shared_by_two_equal_groups_is_ambiguous() {
+    // Both groups {p1, p2} for i1 and {p1, p3} for i2 score 1.0 and share p1.
+    let r = run(
+        &[inv("i1", "INV-1", 1_000), inv("i2", "INV-2", 1_000)],
+        &[
+            pay("p1", 500, "INV-1 INV-2"),
+            pay("p2", 500, "INV-1"),
+            pay("p3", 500, "INV-2"),
+        ],
+        &MatchConfig::default(),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].kind, MatchKind::ManyToOne);
+    assert_eq!(r.matches[0].payment_ids, vec!["p1", "p2"]);
+    assert_eq!(r.matches[0].status, MatchStatus::Ambiguous);
+}
+
+/// `p1` is on time and `p2` pays `days` days late, for the one invoice both name.
+fn two_payments_one_invoice(days: u64) -> ReconciliationResult {
+    let late = Payment {
+        value_date: day(10 + days),
+        ..pay("p2", 10_000, "INV-1")
+    };
+    run(
+        &[inv("i1", "INV-1", 10_000)],
+        &[pay("p1", 10_000, "INV-1"), late],
+        &MatchConfig::default(),
+    )
+}
+
+#[test]
+fn a_rival_payment_inside_the_margin_makes_the_invoice_ambiguous() {
+    // Eleven days late costs about 0.03, less than the margin of 0.05.
+    let r = two_payments_one_invoice(11);
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].payment_ids, vec!["p1"]);
+    assert_eq!(r.matches[0].status, MatchStatus::Ambiguous);
+}
+
+#[test]
+fn a_rival_payment_outside_the_margin_leaves_the_match_auto() {
+    // Twenty days late costs about 0.063, more than the margin of 0.05.
+    let r = two_payments_one_invoice(20);
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].payment_ids, vec!["p1"]);
+    assert_eq!(r.matches[0].status, MatchStatus::Auto);
+}
+
+#[test]
+fn a_contested_row_is_not_ambiguous_with_a_zero_margin() {
+    let config = MatchConfig {
+        ambiguity_margin: 0.0,
+        ..tolerant_config()
+    };
+    let r = run(
+        &[inv("i1", "INV-0001", 1_000)],
+        &[pay("p1", 1_000, "INV-0001"), pay("p2", 1_000, "INV-0001")],
+        &config,
+    );
+    assert_eq!(r.matches[0].status, MatchStatus::Auto);
+}
