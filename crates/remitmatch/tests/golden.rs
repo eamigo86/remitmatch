@@ -1669,3 +1669,88 @@ fn a_single_payment_and_an_equal_group_for_one_invoice_are_ambiguous() {
     assert_eq!(r.matches[0].payment_ids, vec!["p1"]);
     assert_eq!(r.unmatched_payments, vec!["p2", "p3"]);
 }
+
+/// `q` takes `i1` first; `p` names `i1`, `i2` and `i3` and falls back to one of the last two.
+fn fallback_between_equal_invoices() -> ReconciliationResult {
+    run(
+        &[
+            inv("i1", "INV-0001", 1_000),
+            inv("i2", "INV-0002", 1_010),
+            inv("i3", "INV-0003", 1_010),
+        ],
+        &[
+            pay("q", 1_000, "INV-0001"),
+            pay("p", 1_000, "INV-0001 INV-0002 INV-0003"),
+        ],
+        &tolerant_config(),
+    )
+}
+
+#[test]
+fn a_fallback_between_two_equal_invoices_is_ambiguous() {
+    let r = fallback_between_equal_invoices();
+    assert_eq!(r.matches.len(), 2);
+    assert_eq!(status_of(&r, "p"), MatchStatus::Ambiguous);
+    assert_eq!(
+        r.matches
+            .iter()
+            .find(|m| m.payment_ids[0] == "p")
+            .unwrap()
+            .invoice_ids,
+        vec!["i2"]
+    );
+}
+
+#[test]
+fn a_fallback_far_below_a_close_top_pair_is_not_ambiguous() {
+    // p ties on i1 and i2 at 1.0 but both go to earlier payments; it ends on i3 at about
+    // 0.8, which is far from every other candidate that shares a row with it.
+    let r = run(
+        &[
+            inv("i1", "INV-0001", 1_000),
+            inv("i2", "INV-0002", 1_000),
+            inv("i3", "INV-0003", 1_010),
+        ],
+        &[
+            pay("q1", 1_000, "INV-0001"),
+            pay("q2", 1_000, "INV-0002"),
+            pay("p", 1_000, "INV-0001 INV-0002 INV-0003"),
+        ],
+        &tolerant_config(),
+    );
+    assert_eq!(status_of(&r, "p"), MatchStatus::Suggested);
+}
+
+#[test]
+fn a_rival_above_the_match_inside_the_margin_makes_it_ambiguous() {
+    // p names i1 (1.0), i2 (about 0.88) and i3 (about 0.8); q1 and q2 take i1 and i2. The two
+    // best candidates of p are 0.12 apart, more than the margin of 0.1, but the match on i3
+    // is only 0.08 below its neighbor.
+    let config = MatchConfig {
+        ambiguity_margin: 0.1,
+        ..tolerant_config()
+    };
+    let r = run(
+        &[
+            inv("i1", "INV-0001", 1_000),
+            inv("i2", "INV-0002", 1_006),
+            inv("i3", "INV-0003", 1_010),
+        ],
+        &[
+            pay("q1", 1_000, "INV-0001"),
+            pay("q2", 1_006, "INV-0002"),
+            pay("p", 1_000, "INV-0001 INV-0002 INV-0003"),
+        ],
+        &config,
+    );
+    assert_eq!(r.matches.len(), 3);
+    assert_eq!(status_of(&r, "p"), MatchStatus::Ambiguous);
+    assert_eq!(
+        r.matches
+            .iter()
+            .find(|m| m.payment_ids[0] == "p")
+            .unwrap()
+            .invoice_ids,
+        vec!["i3"]
+    );
+}

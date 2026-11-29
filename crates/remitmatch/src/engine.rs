@@ -144,36 +144,6 @@ impl Candidate {
     }
 }
 
-/// The two best scores seen, the best first; `NEG_INFINITY` stands for a missing score.
-#[derive(Clone, Copy)]
-struct TopTwo(f64, f64);
-
-impl TopTwo {
-    /// No score seen yet.
-    const NONE: Self = Self(f64::NEG_INFINITY, f64::NEG_INFINITY);
-
-    /// Returns the pair that has seen only `score`.
-    fn of(score: f64) -> Self {
-        Self(score, f64::NEG_INFINITY)
-    }
-
-    /// Records one more score.
-    fn add(&mut self, score: f64) {
-        if score > self.0 {
-            self.1 = self.0;
-            self.0 = score;
-        } else if score > self.1 {
-            self.1 = score;
-        }
-    }
-
-    /// Records the scores another pair has seen; the two best of all of them remain.
-    fn merge(&mut self, other: Self) {
-        self.add(other.0);
-        self.add(other.1);
-    }
-}
-
 /// Returns every payment and invoice row of the candidate.
 fn rows_of(c: &Candidate) -> impl Iterator<Item = Anchor> + '_ {
     let payments = c.payments.as_slice().iter().map(|&p| Anchor::Payment(p));
@@ -202,7 +172,7 @@ struct Engine<'a> {
     /// Whether this process may use the thread pool; a forked child may not.
     parallel: bool,
     /// Whether a candidate with no reference signal can neither be accepted nor make an
-    /// accepted match ambiguous through any of its rows; see [`cannot_matter`].
+    /// accepted match ambiguous; see [`cannot_matter`].
     skip_unnamed: bool,
     /// The smallest score that reaches the suggest threshold; see [`least_accepted`].
     least_accepted: f64,
@@ -610,8 +580,9 @@ fn pruning() -> bool {
 ///
 /// Its score is at most the one with the other three signals at 1. When that bound is
 /// [`ignorable`], the candidate cannot be accepted, and it cannot make an accepted match
-/// ambiguous through any of its rows either: that needs a score within the margin of the best
-/// candidate of the row, which scores at least as much as the accepted match.
+/// ambiguous either: that needs a score within the margin of the accepted match, which scores
+/// at least the smallest accepted score, and this candidate is further below it than the
+/// margin. It is never above an accepted match.
 fn cannot_matter(weights: &Weights, config: &MatchConfig, reference: f64) -> bool {
     let best = Signals {
         reference,
@@ -954,9 +925,9 @@ impl Engine<'_> {
     /// cannot matter.
     ///
     /// A candidate whose score is [`ignorable`] can neither be accepted (it is below the
-    /// suggest threshold) nor make an accepted match ambiguous through any of its rows (that
-    /// needs a second best within the margin of a first that scores at least as much as the
-    /// accepted match), so it is not materialized. This holds for single candidates only:
+    /// suggest threshold) nor make an accepted match ambiguous (that needs a score within
+    /// the margin of the accepted match, which scores at least the smallest accepted score),
+    /// so it is not materialized. This holds for single candidates only:
     /// the group rule counts every fitting group of an anchor, whatever its score.
     fn single_candidate(&self, p: usize, i: usize, reference: f64) -> Option<Candidate> {
         let candidate = self.candidate(
@@ -1333,40 +1304,18 @@ impl Engine<'_> {
 
     /// Greedily accepts the best candidates whose payments and invoices are all free.
     ///
-    /// A match is ambiguous when, for any of its rows (every payment and every invoice), the
-    /// two best candidates of this pass that contain the row (any score, taken or not) are
-    /// closer than the ambiguity margin, or when it is a group and its anchor had more than
-    /// one fitting group in this pass, or when its group came from a pool cut to
-    /// [`GROUP_CANDIDATE_LIMIT`] rows (the search was incomplete). A row with a single
-    /// candidate is never contested by the margin rule.
+    /// A match is ambiguous when another candidate of this pass shares a payment or an
+    /// invoice with it and scores within the ambiguity margin of it, above or below (any
+    /// score, taken or not), or when it is a group and its anchor had more than one fitting
+    /// group in this pass, or when its group came from a pool cut to
+    /// [`GROUP_CANDIDATE_LIMIT`] rows (the search was incomplete). A candidate that shares
+    /// no row with another is never ambiguous by the margin rule.
     fn assign(&self, mut candidates: Vec<Candidate>, state: &mut Assigned<'_>) {
         let config = self.config;
-        // The two best scores of the candidates that contain each row, keyed by the row. The
-        // candidates of one anchor come one after the other, so the anchor row is kept aside
-        // and written to the map once per run instead of once per candidate.
-        let mut top_two: FastMap<Anchor, TopTwo> = FastMap::default();
         let mut groups_per_anchor: FastMap<Anchor, usize> = FastMap::default();
-        let mut run: Option<(Anchor, TopTwo)> = None;
-        for c in &candidates {
-            match &mut run {
-                Some((anchor, best)) if *anchor == c.anchor => best.add(c.score),
-                _ => {
-                    if let Some((anchor, best)) = run.replace((c.anchor, TopTwo::of(c.score))) {
-                        top_two.entry(anchor).or_insert(TopTwo::NONE).merge(best);
-                    }
-                }
-            }
-            for row in rows_of(c).filter(|&row| row != c.anchor) {
-                top_two.entry(row).or_insert(TopTwo::NONE).add(c.score);
-            }
-            if c.is_group() {
-                *groups_per_anchor.entry(c.anchor).or_default() += 1;
-            }
+        for c in candidates.iter().filter(|c| c.is_group()) {
+            *groups_per_anchor.entry(c.anchor).or_default() += 1;
         }
-        if let Some((anchor, best)) = run {
-            top_two.entry(anchor).or_insert(TopTwo::NONE).merge(best);
-        }
-        candidates.retain(|c| meets(c.score, config.suggest_threshold));
         candidates.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
@@ -1385,7 +1334,26 @@ impl Engine<'_> {
                 .then_with(|| a.payments.as_slice().cmp(b.payments.as_slice()))
                 .then_with(|| a.invoices.as_slice().cmp(b.invoices.as_slice()))
         });
-        for c in candidates {
+        // Sorted by score, the previous candidate on a row is its nearest neighbor above, so
+        // comparing each candidate with the last one seen on each of its rows finds every
+        // pair that shares a row and is within the margin.
+        let mut contested = vec![false; candidates.len()];
+        let mut last: FastMap<Anchor, (f64, usize)> = FastMap::default();
+        for (k, c) in candidates.iter().enumerate() {
+            for row in rows_of(c) {
+                if let Some((above, j)) = last.insert(row, (c.score, k))
+                    && above - c.score + EPS < config.ambiguity_margin
+                {
+                    contested[j] = true;
+                    contested[k] = true;
+                }
+            }
+        }
+        for (k, c) in candidates.into_iter().enumerate() {
+            if !meets(c.score, config.suggest_threshold) {
+                // Sorted by score: nothing below this can be accepted either.
+                break;
+            }
             let (pay_rows, inv_rows) = (c.payments.as_slice(), c.invoices.as_slice());
             if pay_rows.iter().any(|&p| state.payment_taken(p))
                 || inv_rows.iter().any(|&i| state.invoice_taken(i))
@@ -1398,13 +1366,9 @@ impl Engine<'_> {
             for &i in inv_rows {
                 state.take_invoice(i);
             }
-            let contested = rows_of(&c).any(|row| {
-                let TopTwo(first, second) = top_two[&row];
-                first - second + EPS < config.ambiguity_margin
-            });
             let several_groups = c.is_group() && groups_per_anchor.get(&c.anchor) > Some(&1);
             let unsure = several_groups || c.truncated;
-            let status = if contested || unsure {
+            let status = if contested[k] || unsure {
                 MatchStatus::Ambiguous
             } else if meets(c.score, config.auto_threshold) {
                 MatchStatus::Auto
