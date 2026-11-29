@@ -129,7 +129,7 @@ access, so bind them to a variable before indexing them in a loop.
 | `max_group_size` | `5` | Most invoices (1:N) or payments (N:1) in one group; below 2 disables groups |
 | `auto_threshold` | `0.90` | Score at or above which a match is `auto` |
 | `suggest_threshold` | `0.60` | Score at or above which a match is proposed |
-| `ambiguity_margin` | `0.05` | Two candidates closer than this make the match `ambiguous` |
+| `ambiguity_margin` | `0.05` | Two candidates that share a payment or an invoice and score closer than this make the match `ambiguous` |
 | `weights` | `reference` 0.45, `amount` 0.30, `name` 0.15, `date` 0.10 | Relative weight of each signal |
 | `amount_tolerance_bps` | `0` | Accepted difference as a percentage of the invoiced amount, in basis points (100 is 1 %), from 0 to 9999; rounded down, and combined with `amount_tolerance_minor` by taking the larger limit |
 
