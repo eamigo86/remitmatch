@@ -82,6 +82,17 @@ impl Mentions {
             .is_some_and(|rows| rows.binary_search(&invoice).is_ok())
     }
 
+    /// Returns every mention as an (invoice, payment) pair, payments ascending.
+    fn pairs(&self) -> Vec<(usize, usize)> {
+        let mut start = 0;
+        let mut pairs = Vec::with_capacity(self.invoices.len());
+        for (&payment, &end) in self.payments.iter().zip(&self.ends) {
+            pairs.extend(self.invoices[start..end].iter().map(|&i| (i, payment)));
+            start = end;
+        }
+        pairs
+    }
+
     /// Returns the invoices that some payment mentions, with repeats across payments.
     fn all_invoices(&self) -> &[usize] {
         &self.invoices
@@ -821,9 +832,10 @@ impl Engine<'_> {
         payment_rows: &[usize],
         state: &mut Assigned<'_>,
     ) -> Result<(), Error> {
-        let (candidates, mentions) = self.reference_pass(invoice_rows, payment_rows)?;
-        self.assign(candidates, state);
-        let candidates = self.named_payment_groups(payment_rows, &mentions, state);
+        // The mentioned 1:1 and 1:N candidates and the N:1 groups of payments naming the same
+        // invoice are all built before anything is taken, so they compete in one assignment.
+        let (mut candidates, mentions) = self.reference_pass(invoice_rows, payment_rows)?;
+        candidates.extend(self.named_payment_groups(&mentions));
         self.assign(candidates, state);
 
         let mut open: Vec<(i64, usize)> = invoice_rows
@@ -1076,26 +1088,24 @@ impl Engine<'_> {
         Some((mentioned, candidates))
     }
 
-    /// Builds the N:1 candidates anchored at each open invoice that open payments name.
+    /// Builds the N:1 candidates anchored at each invoice that several payments name.
     ///
-    /// Each candidate is a subset of at least two such payments whose sum fits the invoice.
-    fn named_payment_groups(
-        &self,
-        payment_rows: &[usize],
-        mentions: &Mentions,
-        state: &Assigned<'_>,
-    ) -> Vec<Candidate> {
-        let mut naming: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &p in payment_rows.iter().filter(|&&p| !state.payment_taken(p)) {
-            for &i in mentions.get(p).into_iter().flatten() {
-                if !state.invoice_taken(i) {
-                    naming.entry(i).or_default().push(p);
-                }
-            }
-        }
+    /// Each candidate is a subset of at least two of those payments whose sum fits the invoice.
+    /// The pool of an invoice is every payment of the partition that names it, whether or not
+    /// that payment also has a 1:1 candidate.
+    fn named_payment_groups(&self, mentions: &Mentions) -> Vec<Candidate> {
+        // Sorted by invoice and then payment, so a run of pairs is one invoice's namers.
+        let mut named = mentions.pairs();
+        named.sort_unstable();
         let mut candidates = Vec::new();
-        for (i, payments) in naming {
-            let pool = oldest(payments, |p| self.payments[p].value_date);
+        for run in named
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|run| run.len() > 1)
+        {
+            let i = run[0].0;
+            let pool = oldest(run.iter().map(|&(_, p)| p).collect(), |p| {
+                self.payments[p].value_date
+            });
             let amount = self.invoices[i].amount_minor;
             let (groups, truncated) = self.fitting_groups(
                 &pool,
