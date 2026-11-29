@@ -1554,6 +1554,23 @@ fn two_identical_payments_naming_one_invoice_are_ambiguous() {
 }
 
 #[test]
+fn two_payments_that_add_up_to_the_invoice_beat_a_single_one_with_a_residual() {
+    let r = run(
+        &[inv("i1", "INV-0001", 1_000)],
+        &[pay("p1", 990, "INV-0001"), pay("p2", 10, "INV-0001")],
+        &tolerant_config(),
+    );
+    assert_eq!(r.matches.len(), 1);
+    let m = &r.matches[0];
+    assert_eq!(m.kind, MatchKind::ManyToOne);
+    assert_eq!(m.status, MatchStatus::Auto);
+    assert_eq!(m.payment_ids, vec!["p1", "p2"]);
+    assert_eq!(m.invoice_ids, vec!["i1"]);
+    assert_eq!(m.residual_minor, 0);
+    assert!(r.unmatched_payments.is_empty() && r.unmatched_invoices.is_empty());
+}
+
+#[test]
 fn an_invoice_claimed_by_a_group_and_by_a_single_payment_is_ambiguous() {
     let r = run(
         &[inv("i1", "INV-0001", 1_000), inv("i2", "INV-0002", 500)],
@@ -1632,4 +1649,23 @@ fn a_contested_row_is_not_ambiguous_with_a_zero_margin() {
         &config,
     );
     assert_eq!(r.matches[0].status, MatchStatus::Auto);
+}
+
+#[test]
+fn a_single_payment_and_an_equal_group_for_one_invoice_are_ambiguous() {
+    // p1 alone and p2 + p3 both settle i1 exactly; neither is better, so the pick is flagged.
+    let r = run(
+        &[inv("i1", "INV-0001", 1_000)],
+        &[
+            pay("p1", 1_000, "INV-0001"),
+            pay("p2", 500, "INV-0001"),
+            pay("p3", 500, "INV-0001"),
+        ],
+        &tolerant_config(),
+    );
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].status, MatchStatus::Ambiguous);
+    assert_eq!(r.matches[0].kind, MatchKind::OneToOne);
+    assert_eq!(r.matches[0].payment_ids, vec!["p1"]);
+    assert_eq!(r.unmatched_payments, vec!["p2", "p3"]);
 }
