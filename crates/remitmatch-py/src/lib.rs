@@ -397,7 +397,8 @@ impl PyPayment {
 ///         group search.
 ///     auto_threshold: Score at or above which a match is accepted automatically.
 ///     suggest_threshold: Score at or above which a match is proposed for review.
-///     ambiguity_margin: If the best two candidates differ by less than this, flag ambiguous.
+///     ambiguity_margin: If a candidate sharing a payment or an invoice scores within this,
+///         flag ambiguous.
 ///     weights: Relative weight of each signal in the final score; None selects the default
 ///         weights.
 ///     amount_tolerance_bps: Percentage amount difference accepted, in basis points of the
@@ -491,7 +492,7 @@ impl PyMatchConfig {
         self.0.suggest_threshold
     }
 
-    /// If the best two candidates differ by less than this, flag ambiguous.
+    /// If a candidate sharing a payment or an invoice scores within this, flag ambiguous.
     #[getter]
     fn ambiguity_margin(&self) -> f64 {
         self.0.ambiguity_margin
