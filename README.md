@@ -16,7 +16,7 @@ What it gives you over a hand-written pandas script:
 On one-to-one data and all cores it runs as fast as a vectorized script, up to 2.4 times
 faster and not an order of magnitude; see [Benchmarks](#benchmarks).
 
-**Status:** alpha. `0.1.0a5` is the current pre-release. The API may still change before
+**Status:** alpha. `0.1.0a6` is the current pre-release. The API may still change before
 `0.1.0`, and accuracy has only been measured on synthetic data, so read
 [Before you rely on it](#before-you-rely-on-it) first.
 
@@ -333,7 +333,7 @@ To reproduce: `uv sync --group bench`, `uv run --no-sync maturin develop --relea
 The matching engine is a plain Rust crate with the same `reconcile` entry point:
 
 ```bash
-cargo add remitmatch@0.1.0-alpha.5
+cargo add remitmatch@0.1.0-alpha.6
 ```
 
 ## Build from source
