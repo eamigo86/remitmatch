@@ -111,7 +111,7 @@ What each status means for the caller:
 
 | Status | When | Suggested handling |
 | --- | --- | --- |
-| `auto` | Score at or above `auto_threshold` and no close alternative | Apply it |
+| `auto` | Score at or above `auto_threshold`, no close alternative, and a name signal of 0.85 or more if the match rests on an invoice number of fewer than 5 characters | Apply it |
 | `suggested` | Score at or above `suggest_threshold` | Show it to a person with the breakdown |
 | `ambiguous` | Another candidate is about as good, or several groups fit | Ask a person to choose |
 
@@ -156,7 +156,10 @@ all of them support `copy` and `pickle`. `reconcile` releases the GIL while it r
   data, not on real bank statements. Until you have checked it on your own data, treat `auto`
   as a strong suggestion, or apply only the `auto` matches whose `reference` signal is 1.0.
 - **Short or purely numeric invoice numbers** (for example `7` or `100`) can be found inside
-  unrelated text such as an amount. Numbers with a prefix, such as `INV-0100`, are safer.
+  unrelated text such as an amount, a date or a word. A match that rests on a number of fewer
+  than 5 characters is never `auto` unless the counterparty names are similar (name signal of
+  0.85 or more); otherwise it is `suggested`. Numbers with a prefix, such as `INV-0100`, are
+  safer, and a wrong pair can still be proposed as `suggested`.
 - **Payments without an invoice number** do not match under the default weights: without a
   reference signal the score cannot reach `suggest_threshold`. They stay in
   `unmatched_payments`.
