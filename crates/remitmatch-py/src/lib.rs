@@ -395,7 +395,9 @@ impl PyPayment {
 ///     date_window_days: Max days between due date and value date.
 ///     max_group_size: Max invoices (1:N) or payments (N:1) in one group; below 2 disables
 ///         group search.
-///     auto_threshold: Score at or above which a match is accepted automatically.
+///     auto_threshold: Score at or above which a match is accepted automatically. A match
+///         that rests on an invoice number of fewer than 5 characters is also never
+///         automatic unless its name signal is at least 0.85.
 ///     suggest_threshold: Score at or above which a match is proposed for review.
 ///     ambiguity_margin: If a candidate sharing a payment or an invoice scores within this,
 ///         flag ambiguous.
@@ -481,6 +483,9 @@ impl PyMatchConfig {
     }
 
     /// Score at or above which a match is accepted automatically.
+    ///
+    /// A match that rests on an invoice number of fewer than 5 characters is also never
+    /// automatic unless its name signal is at least 0.85.
     #[getter]
     fn auto_threshold(&self) -> f64 {
         self.0.auto_threshold

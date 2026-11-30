@@ -100,6 +100,9 @@ pub struct MatchConfig {
     /// Maximum invoices (1:N) or payments (N:1) in one group; below 2 disables groups.
     pub max_group_size: usize,
     /// Score at or above which a match is accepted automatically.
+    ///
+    /// A match that rests on an invoice number of fewer than 5 characters is also never
+    /// automatic unless its name signal is at least 0.85.
     pub auto_threshold: f64,
     /// Score at or above which a match is proposed for review.
     pub suggest_threshold: f64,
@@ -149,6 +152,9 @@ pub enum MatchKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchStatus {
     /// Accepted automatically.
+    ///
+    /// Never set for a match that rests on an invoice number of fewer than 5 characters
+    /// when its name signal is below 0.85; such a match is [`MatchStatus::Suggested`].
     Auto,
     /// Proposed for review.
     Suggested,
