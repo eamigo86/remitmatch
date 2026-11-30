@@ -29,6 +29,20 @@ type PartitionRows = (Vec<usize>, Vec<usize>);
 /// Minimum name signal for a row to enter the pool of a counterparty group search.
 const GROUP_NAME_THRESHOLD: f64 = 0.85;
 
+/// Fewest characters of a normalized invoice number for it to count as deliberate.
+///
+/// Runs of 1 to 4 digits are common by chance in bank text (days, months, counts, cents,
+/// years, card endings, times), and letters are not a boundary, so a short alphanumeric
+/// number is also found inside words. A match that rests on a shorter number is never
+/// `auto` unless the counterparty name corroborates it; see [`is_short_number`].
+const SHORT_NUMBER_LEN: usize = 5;
+
+/// Returns whether a normalized invoice number is not empty and has fewer than
+/// [`SHORT_NUMBER_LEN`] characters (not bytes).
+fn is_short_number(number: &str) -> bool {
+    !number.is_empty() && number.chars().count() < SHORT_NUMBER_LEN
+}
+
 /// Invoices each payment of a partition mentions exactly, by input index.
 /// Invoices each payment of a partition mentions exactly, stored flat.
 ///
@@ -1302,6 +1316,19 @@ impl Engine<'_> {
         }
     }
 
+    /// Returns whether the candidate has a reference signal, includes an invoice with a short
+    /// number and has a name signal below [`GROUP_NAME_THRESHOLD`], so it must not be `auto`.
+    ///
+    /// The name signal of a group is already the minimum over its pairs.
+    fn rests_on_short_number(&self, c: &Candidate) -> bool {
+        c.signals.reference > 0.0
+            && !meets(c.signals.name, GROUP_NAME_THRESHOLD)
+            && c.invoices
+                .as_slice()
+                .iter()
+                .any(|&i| is_short_number(&self.invoice_number[i]))
+    }
+
     /// Greedily accepts the best candidates whose payments and invoices are all free.
     ///
     /// A match is ambiguous when another candidate of this pass shares a payment or an
@@ -1370,7 +1397,7 @@ impl Engine<'_> {
             let unsure = several_groups || c.truncated;
             let status = if contested[k] || unsure {
                 MatchStatus::Ambiguous
-            } else if meets(c.score, config.auto_threshold) {
+            } else if meets(c.score, config.auto_threshold) && !self.rests_on_short_number(&c) {
                 MatchStatus::Auto
             } else {
                 MatchStatus::Suggested
@@ -1877,6 +1904,16 @@ mod tests {
         // A lone candidate below the threshold is not accepted at all.
         assert!(statuses_for(&[41], 0.05).is_empty());
         assert!(statuses_for(&[41, 45, 70], 0.05).is_empty());
+    }
+
+    #[test]
+    fn a_number_is_short_under_five_characters_not_bytes() {
+        assert!(!is_short_number(""));
+        assert!(is_short_number("7"));
+        assert!(is_short_number("ABCD"));
+        assert!(!is_short_number("ABCDE"));
+        assert!(is_short_number("ÁÉÍÓ"), "4 characters, 8 bytes");
+        assert!(!is_short_number("ÁÉÍÓÚ"), "5 characters, 10 bytes");
     }
 
     #[test]

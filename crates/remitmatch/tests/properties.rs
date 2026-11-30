@@ -151,6 +151,20 @@ fn input_strategy() -> impl Strategy<Value = (Vec<Invoice>, Vec<Payment>, MatchC
         })
 }
 
+/// Returns whether the match names an invoice by a normalized number of 1 to 4 characters
+/// while its name signal stays below 0.85, which must never be `auto`.
+fn rests_on_short_number(invoices: &BTreeMap<&str, &Invoice>, m: &remitmatch::Match) -> bool {
+    let short = m.invoice_ids.iter().any(|id| {
+        let number: Vec<char> = invoices[id.as_str()]
+            .number
+            .chars()
+            .filter(|&c| c != '-' && !c.is_whitespace())
+            .collect();
+        (1..5).contains(&number.len())
+    });
+    short && m.breakdown.reference > 0.0 && m.breakdown.name + 1e-9 < 0.85
+}
+
 /// Checks every structural invariant of one run.
 fn check(
     invoices: &[Invoice],
@@ -217,6 +231,10 @@ fn check(
         prop_assert!(m.score >= config.suggest_threshold - 1e-9);
         if m.status == MatchStatus::Auto {
             prop_assert!(m.score >= config.auto_threshold - 1e-9);
+            prop_assert!(
+                !rests_on_short_number(&invoice_by_id, m),
+                "auto match on a short number without a corroborating name: {m:?}"
+            );
         }
     }
     for id in &result.unmatched_payments {
@@ -252,6 +270,35 @@ fn adversarial_inputs_produce_both_group_kinds() {
     }
     assert!(one_to_many > 0, "no 1:N matches in 3000 cases");
     assert!(many_to_one > 0, "no N:1 matches in 3000 cases");
+}
+
+/// Proves the short-number invariant is not vacuous: the generators produce matches that
+/// rest on a short number with an uncorroborating name, and none of them is `auto`.
+#[test]
+fn adversarial_inputs_exercise_the_short_number_rule() {
+    let mut runner = TestRunner::deterministic();
+    let strategy = input_strategy();
+    let (mut blocked, mut corroborated_auto) = (0, 0);
+    for _ in 0..3000 {
+        let (invoices, payments, config) = strategy.new_tree(&mut runner).unwrap().current();
+        let by_id: BTreeMap<&str, &Invoice> = invoices.iter().map(|i| (i.id.as_str(), i)).collect();
+        for m in reconcile(&invoices, &payments, &config).unwrap().matches {
+            if rests_on_short_number(&by_id, &m) {
+                blocked += 1;
+                assert_ne!(m.status, MatchStatus::Auto, "{m:?}");
+            } else if m.status == MatchStatus::Auto && m.breakdown.reference > 0.0 {
+                corroborated_auto += 1;
+            }
+        }
+    }
+    assert!(
+        blocked > 0,
+        "no short-number match without a name in 3000 cases"
+    );
+    assert!(
+        corroborated_auto > 0,
+        "no auto match on a reference in 3000 cases"
+    );
 }
 
 proptest! {

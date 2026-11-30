@@ -91,6 +91,18 @@ def test_many_to_one_match() -> None:
     assert match.invoice_ids == ("i1",)
 
 
+def test_short_invoice_number_is_auto_only_with_a_matching_name() -> None:
+    """A number of fewer than five characters needs the counterparty to be an automatic match."""
+    invoice = inv("i1", "3", 10_000)
+    unrelated = Payment("p1", 10_000, "EUR", DAY, "CUOTA 3 MARZO", "Martinez Lopez SL", "main")
+    same = pay("p1", 10_000, "CUOTA 3 MARZO")
+    (suggested,) = reconcile([invoice], [unrelated]).matches
+    (auto,) = reconcile([invoice], [same]).matches
+    assert suggested.status is MatchStatus.SUGGESTED
+    assert suggested.breakdown["reference"] == 1.0
+    assert auto.status is MatchStatus.AUTO
+
+
 def test_unmatched_ids_keep_input_order() -> None:
     """Rows with no acceptable candidate are listed in input order."""
     result = reconcile(

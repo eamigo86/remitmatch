@@ -1754,3 +1754,153 @@ fn a_rival_above_the_match_inside_the_margin_makes_it_ambiguous() {
         vec!["i3"]
     );
 }
+
+// Short invoice numbers: a match whose reference signal rests on a number of fewer than five
+// characters is `auto` only when the counterparty name corroborates it.
+
+const UNRELATED: (&str, &str) = ("Acme S.L.", "Martinez Lopez SL");
+
+fn named(invoice: Invoice, payment: Payment, names: (&str, &str)) -> (Invoice, Payment) {
+    (
+        Invoice {
+            counterparty: names.0.to_owned(),
+            ..invoice
+        },
+        Payment {
+            counterparty: names.1.to_owned(),
+            ..payment
+        },
+    )
+}
+
+/// Reconciles one invoice and one payment of equal amount and returns their only match.
+fn only_match(
+    number: &str,
+    reference: &str,
+    names: (&str, &str),
+    config: &MatchConfig,
+) -> remitmatch::Match {
+    let (i, p) = named(
+        inv("i1", number, 10_000),
+        pay("p1", 10_000, reference),
+        names,
+    );
+    let r = run(&[i], &[p], config);
+    assert_eq!(r.matches.len(), 1, "{r:?}");
+    r.matches.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_short_number_with_an_unrelated_name_is_suggested_not_auto() {
+    let m = only_match("3", "CUOTA 3 MARZO", UNRELATED, &MatchConfig::default());
+    assert!((0.34..0.85).contains(&m.breakdown.name), "{m:?}");
+    assert!(close(m.breakdown.reference, 1.0));
+    assert!(close(m.breakdown.amount, 1.0) && close(m.breakdown.date, 1.0));
+    assert!(close(m.score, 0.85 + 0.15 * m.breakdown.name));
+    assert_eq!(m.status, MatchStatus::Suggested);
+}
+
+#[test]
+fn a_short_number_with_the_same_counterparty_stays_auto() {
+    let m = only_match(
+        "3",
+        "CUOTA 3 MARZO",
+        ("Acme S.L.", "ACME"),
+        &MatchConfig::default(),
+    );
+    assert!(close(m.breakdown.name, 1.0));
+    assert_eq!(m.status, MatchStatus::Auto);
+}
+
+#[test]
+fn only_numbers_under_five_characters_are_short() {
+    for (number, short) in [
+        ("ABCD", true),
+        ("AB-CD", true), // normalized to ABCD
+        ("ABCDE", false),
+        ("ÁÉÍÓ", true),   // 4 characters, 8 bytes
+        ("ÁÉÍÓÚ", false), // 5 characters, 10 bytes
+    ] {
+        let reference = format!("PAGO {number}");
+        let m = only_match(number, &reference, UNRELATED, &MatchConfig::default());
+        assert!(close(m.breakdown.reference, 1.0), "{number}: {m:?}");
+        let expected = if short {
+            MatchStatus::Suggested
+        } else {
+            MatchStatus::Auto
+        };
+        assert_eq!(m.status, expected, "{number}");
+    }
+}
+
+#[test]
+fn a_name_signal_at_the_group_threshold_corroborates_a_short_number() {
+    let m = only_match(
+        "3",
+        "CUOTA 3 MARZO",
+        ("Acme S.L.", "Acme Servicios"),
+        &MatchConfig::default(),
+    );
+    assert!(m.breakdown.name >= 0.85, "{m:?}");
+    assert_eq!(m.status, MatchStatus::Auto);
+}
+
+#[test]
+fn a_short_number_does_not_block_auto_when_the_reference_signal_is_zero() {
+    let config = MatchConfig {
+        weights: weights(&[("amount", 0.7), ("name", 0.15), ("date", 0.15)]),
+        ..MatchConfig::default()
+    };
+    // The payment does not name the invoice, so the short number played no part.
+    for number in ["7", ""] {
+        let m = only_match(number, "PAGO FACTURA", UNRELATED, &config);
+        assert!(close(m.breakdown.reference, 0.0), "{number}: {m:?}");
+        assert!(m.breakdown.name < 0.85);
+        assert_eq!(m.status, MatchStatus::Auto, "{number}");
+    }
+}
+
+#[test]
+fn a_one_to_many_group_with_a_short_number_needs_the_name_to_be_auto() {
+    let status = |names| {
+        let (i1, p1) = named(
+            inv("i1", "3", 6_000),
+            pay("p1", 10_000, "CUOTA 3 INV-22222"),
+            names,
+        );
+        let (i2, _) = named(inv("i2", "INV-22222", 4_000), pay("x", 1, ""), names);
+        let r = run(&[i1, i2], &[p1], &MatchConfig::default());
+        assert_eq!(r.matches.len(), 1, "{r:?}");
+        assert_eq!(r.matches[0].kind, MatchKind::OneToMany);
+        assert!(close(r.matches[0].breakdown.reference, 1.0));
+        r.matches[0].status
+    };
+    assert_eq!(status(UNRELATED), MatchStatus::Suggested);
+    assert_eq!(status(("Acme S.L.", "ACME")), MatchStatus::Auto);
+}
+
+#[test]
+fn a_many_to_one_group_with_a_short_number_needs_the_name_to_be_auto() {
+    let status = |names| {
+        let (i1, p1) = named(inv("i1", "3", 10_000), pay("p1", 4_000, "CUOTA 3"), names);
+        let (_, p2) = named(inv("x", "", 1), pay("p2", 6_000, "CUOTA 3 RESTO"), names);
+        let r = run(&[i1], &[p1, p2], &MatchConfig::default());
+        assert_eq!(r.matches.len(), 1, "{r:?}");
+        assert_eq!(r.matches[0].kind, MatchKind::ManyToOne);
+        assert!(close(r.matches[0].breakdown.reference, 1.0));
+        r.matches[0].status
+    };
+    assert_eq!(status(UNRELATED), MatchStatus::Suggested);
+    assert_eq!(status(("Acme S.L.", "ACME")), MatchStatus::Auto);
+}
+
+#[test]
+fn an_ambiguous_match_with_a_short_number_stays_ambiguous() {
+    for names in [UNRELATED, ("Acme S.L.", "ACME")] {
+        let (i1, p1) = named(inv("i1", "3", 10_000), pay("p1", 10_000, "CUOTA 3"), names);
+        let (i2, _) = named(inv("i2", "3", 10_000), pay("x", 1, ""), names);
+        let r = run(&[i1, i2], &[p1], &MatchConfig::default());
+        assert_eq!(r.matches.len(), 1, "{r:?}");
+        assert_eq!(r.matches[0].status, MatchStatus::Ambiguous, "{names:?}");
+    }
+}
