@@ -13,8 +13,9 @@ What it gives you over a hand-written pandas script:
 - **Invoice numbers are found in free text** without telling it their format.
 - **Amounts are exact integers** end to end.
 
-On one-to-one data and all cores it runs as fast as a vectorized script, up to 2.4 times
-faster and not an order of magnitude; see [Benchmarks](#benchmarks).
+On one-to-one data and all cores it runs about as fast as a vectorized script or faster, from
+1.04 times slower to 2.27 times faster, and not an order of magnitude; see
+[Benchmarks](#benchmarks).
 
 **Status:** alpha. `0.1.0a7` is the current pre-release. The API may still change before
 `0.1.0`, and accuracy has only been measured on synthetic data, so read

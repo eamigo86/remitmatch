@@ -18,7 +18,7 @@ It's hard because bank descriptions are noisy free text, payer names don't match
 | Recall on data with grouped and partial payments | ≥ 90 %, and above a one-to-one script | Generator `mixed` dataset against its known solution |
 | Run time vs. pandas + rapidfuzz on one-to-one data | Not slower, using all threads | Same dataset and machine |
 
-These targets were initial estimates and were revisited after the first round of benchmarks (2026-11-28). The original speed target, at least 20× over pandas + rapidfuzz, was dropped: a vectorized script with an exact dictionary lookup is close to the best possible on one-to-one data that carries invoice numbers, and the measured ratio is between 1.0 and 2.4. Speed is no longer the claim; the two rows that replace it measure what a script does not do (groups) and that the library does not cost time on the easy case. The measured figures and their caveats are in `benchmarks/README.md`.
+These targets were initial estimates and were revisited after the first round of benchmarks (2026-11-28). The original speed target, at least 20× over pandas + rapidfuzz, was dropped: a vectorized script with an exact dictionary lookup is close to the best possible on one-to-one data that carries invoice numbers, and the measured ratio was between 1.0 and 2.4 (between 0.97 and 2.27 in the measurement of the 0.1.0a7 engine, 2026-12-01). Speed is no longer the claim; the two rows that replace it measure what a script does not do (groups) and that the library does not cost time on the easy case. The measured figures and their caveats are in `benchmarks/README.md`.
 
 ## Goal and positioning
 
@@ -35,9 +35,9 @@ What it offers over a hand-written pandas script, in order of importance:
 3. **Every match explains itself.** Each one carries the score of its four signals (reference, amount, name, date), so a review inbox can show why it was proposed.
 4. **No knowledge of the invoice number format.** Numbers are found inside free text, exactly or with a typo; a script has to hardcode a prefix or a pattern.
 5. **Exact money.** Amounts are integer minor units end to end, including the tolerances.
-6. **Time is not the price.** On one-to-one data and all threads it runs as fast as a vectorized script or up to 2.4 times faster (on one thread, from equal to 1.7 times slower), and partitions spread over the available cores with the GIL released.
+6. **Time is not the price.** On one-to-one data and all threads it runs about as fast as a vectorized script or faster, from 1.04 times slower to 2.27 times faster (on one thread it takes 0.89 to 1.57 times as long), and partitions spread over the available cores with the GIL released.
 
-It is not an order of magnitude faster than a vectorized script, and it does not claim to be. With one large scope and grouped payments it is 2.5 to 2.8 times slower than the one-to-one script, which does less work there.
+It is not an order of magnitude faster than a vectorized script, and it does not claim to be. With one large scope and grouped payments it is 2.1 to 3.0 times slower than the one-to-one script, which does less work there.
 
 | Project | Language | What it lacks compared to this library |
 | --- | --- | --- |
