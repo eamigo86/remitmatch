@@ -273,3 +273,14 @@ def test_a_forked_child_can_reconcile_after_the_parent_did() -> None:
     _, status = os.waitpid(pid, 0)
     assert os.WIFEXITED(status), f"the child was killed by signal {os.WTERMSIG(status)}"
     assert os.WEXITSTATUS(status) == 0
+
+
+def test_misspelled_reference_is_suggested_and_the_exact_one_is_auto() -> None:
+    """A 1:1 match that rests on a misspelled invoice number is suggested, never auto."""
+    invoice = inv("i1", "INV-2024-001", 10_000)
+    (misspelled,) = reconcile([invoice], [pay("p1", 10_000, "INV-2024-010")]).matches
+    (exact,) = reconcile([invoice], [pay("p1", 10_000, "INV-2024-001")]).matches
+    assert 0.0 < misspelled.breakdown["reference"] < 1.0
+    assert misspelled.status is MatchStatus.SUGGESTED
+    assert exact.breakdown["reference"] == 1.0
+    assert exact.status is MatchStatus.AUTO

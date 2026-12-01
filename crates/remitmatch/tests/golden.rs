@@ -1272,7 +1272,8 @@ fn a_candidate_without_reference_sits_at_the_pruning_bound_under_the_defaults() 
     );
     assert_eq!(r.matches.len(), 1);
     assert_eq!(r.matches[0].invoice_ids, vec!["i1"]);
-    assert_eq!(r.matches[0].status, MatchStatus::Auto);
+    // The reference is misspelled, so the match is not `auto` even though its score is.
+    assert_eq!(r.matches[0].status, MatchStatus::Suggested);
     assert_eq!(r.unmatched_invoices, vec!["i2"]);
 }
 
@@ -1903,4 +1904,94 @@ fn an_ambiguous_match_with_a_short_number_stays_ambiguous() {
         assert_eq!(r.matches.len(), 1, "{r:?}");
         assert_eq!(r.matches[0].status, MatchStatus::Ambiguous, "{names:?}");
     }
+}
+
+// Misspelled references: a 1:1 match whose reference signal is strictly between 0 and 1 comes
+// from the misspelled search and is never `auto`.
+
+/// Reconciles invoice `INV-2024-001` with one payment of equal amount and the given reference.
+fn one_to_one_with_reference(reference: &str, config: &MatchConfig) -> remitmatch::Match {
+    let r = run(
+        &[inv("i1", "INV-2024-001", 10_000)],
+        &[pay("p1", 10_000, reference)],
+        config,
+    );
+    assert_eq!(r.matches.len(), 1, "{r:?}");
+    r.matches.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_misspelled_reference_is_suggested_not_auto() {
+    let m = one_to_one_with_reference("INV-2024-010", &MatchConfig::default());
+    assert_eq!(m.kind, MatchKind::OneToOne);
+    assert!(
+        m.breakdown.reference > 0.0 && m.breakdown.reference < 1.0,
+        "{m:?}"
+    );
+    assert!(close(m.breakdown.amount, 1.0) && close(m.breakdown.date, 1.0));
+    assert!(close(m.breakdown.name, 1.0));
+    // The score alone would reach `auto`: the rule only changes the status.
+    assert!(m.score >= MatchConfig::default().auto_threshold, "{m:?}");
+    assert_eq!(m.status, MatchStatus::Suggested);
+}
+
+#[test]
+fn the_same_invoice_named_exactly_stays_auto() {
+    let m = one_to_one_with_reference("INV-2024-001", &MatchConfig::default());
+    assert!(close(m.breakdown.reference, 1.0));
+    assert_eq!(m.status, MatchStatus::Auto);
+}
+
+#[test]
+fn a_group_with_a_reference_share_below_one_is_not_affected() {
+    // The payment names i2 only: the reference share of the group is 0.5.
+    let config = MatchConfig {
+        weights: weights(&[
+            ("amount", 0.6),
+            ("name", 0.2),
+            ("date", 0.1),
+            ("reference", 0.1),
+        ]),
+        ..MatchConfig::default()
+    };
+    let r = run(
+        &[inv("i1", "AAAAAAA", 6_000), inv("i2", "INV-22222", 4_000)],
+        &[pay("p1", 10_000, "PAGO INV-22222")],
+        &config,
+    );
+    assert_eq!(r.matches.len(), 1, "{r:?}");
+    let m = &r.matches[0];
+    assert_eq!(m.kind, MatchKind::OneToMany);
+    assert!(close(m.breakdown.reference, 0.5), "{m:?}");
+    assert_eq!(m.status, MatchStatus::Auto);
+}
+
+#[test]
+fn a_reference_signal_of_zero_does_not_block_auto() {
+    let config = MatchConfig {
+        weights: weights(&[("amount", 0.7), ("name", 0.15), ("date", 0.15)]),
+        ..MatchConfig::default()
+    };
+    let m = one_to_one_with_reference("PAGO FACTURA", &config);
+    assert!(close(m.breakdown.reference, 0.0), "{m:?}");
+    assert_eq!(m.status, MatchStatus::Auto);
+}
+
+#[test]
+fn an_ambiguous_match_with_a_misspelled_reference_stays_ambiguous() {
+    let r = run(
+        &[
+            inv("i1", "INV-2024-001", 10_000),
+            inv("i2", "INV-2024-002", 10_000),
+        ],
+        &[pay("p1", 10_000, "INV-2024-010")],
+        &MatchConfig::default(),
+    );
+    assert_eq!(r.matches.len(), 1, "{r:?}");
+    let m = &r.matches[0];
+    assert!(
+        m.breakdown.reference > 0.0 && m.breakdown.reference < 1.0,
+        "{m:?}"
+    );
+    assert_eq!(m.status, MatchStatus::Ambiguous);
 }

@@ -156,6 +156,17 @@ impl Candidate {
     fn is_group(&self) -> bool {
         self.payments.as_slice().len() + self.invoices.as_slice().len() > 2
     }
+
+    /// Returns whether the candidate is 1:1 and its reference signal is above 0 and below 1,
+    /// so it must not be `auto`.
+    ///
+    /// On a 1:1 candidate the reference signal is 1 when the payment names the invoice exactly,
+    /// and a value strictly between 0 and 1 can only come from the misspelled (partial)
+    /// search. The signal of a group is the share of its pairs named exactly, so a share
+    /// below 1 there is not a misspelling and groups are never held back by this rule.
+    fn rests_on_misspelled_reference(&self) -> bool {
+        !self.is_group() && self.signals.reference > 0.0 && !meets(self.signals.reference, 1.0)
+    }
 }
 
 /// Returns every payment and invoice row of the candidate.
@@ -1397,7 +1408,10 @@ impl Engine<'_> {
             let unsure = several_groups || c.truncated;
             let status = if contested[k] || unsure {
                 MatchStatus::Ambiguous
-            } else if meets(c.score, config.auto_threshold) && !self.rests_on_short_number(&c) {
+            } else if meets(c.score, config.auto_threshold)
+                && !self.rests_on_short_number(&c)
+                && !c.rests_on_misspelled_reference()
+            {
                 MatchStatus::Auto
             } else {
                 MatchStatus::Suggested
@@ -1904,6 +1918,30 @@ mod tests {
         // A lone candidate below the threshold is not accepted at all.
         assert!(statuses_for(&[41], 0.05).is_empty());
         assert!(statuses_for(&[41, 45, 70], 0.05).is_empty());
+    }
+
+    #[test]
+    fn only_a_one_to_one_candidate_can_rest_on_a_misspelled_reference() {
+        let candidate = |payments, invoices, reference| Candidate {
+            anchor: Anchor::Payment(0),
+            payments,
+            invoices,
+            score: 1.0,
+            signals: Signals {
+                reference,
+                amount: 1.0,
+                name: 1.0,
+                date: 1.0,
+            },
+            truncated: false,
+        };
+        let one = || Members::One(0);
+        let two = || Members::Many(vec![0, 1]);
+        assert!(candidate(one(), one(), 0.9).rests_on_misspelled_reference());
+        assert!(!candidate(one(), one(), 1.0).rests_on_misspelled_reference());
+        assert!(!candidate(one(), one(), 0.0).rests_on_misspelled_reference());
+        assert!(!candidate(one(), two(), 0.5).rests_on_misspelled_reference());
+        assert!(!candidate(two(), one(), 0.5).rests_on_misspelled_reference());
     }
 
     #[test]

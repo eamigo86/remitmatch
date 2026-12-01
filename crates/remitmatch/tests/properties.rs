@@ -165,6 +165,12 @@ fn rests_on_short_number(invoices: &BTreeMap<&str, &Invoice>, m: &remitmatch::Ma
     short && m.breakdown.reference > 0.0 && m.breakdown.name + 1e-9 < 0.85
 }
 
+/// Returns whether the match is 1:1 and its reference signal is strictly between 0 and 1,
+/// which can only come from the misspelled search and must never be `auto`.
+fn rests_on_misspelled_reference(m: &remitmatch::Match) -> bool {
+    m.kind == MatchKind::OneToOne && m.breakdown.reference > 0.0 && m.breakdown.reference < 1.0
+}
+
 /// Checks every structural invariant of one run.
 fn check(
     invoices: &[Invoice],
@@ -235,6 +241,10 @@ fn check(
                 !rests_on_short_number(&invoice_by_id, m),
                 "auto match on a short number without a corroborating name: {m:?}"
             );
+            prop_assert!(
+                !rests_on_misspelled_reference(m),
+                "auto 1:1 match on a misspelled reference: {m:?}"
+            );
         }
     }
     for id in &result.unmatched_payments {
@@ -298,6 +308,35 @@ fn adversarial_inputs_exercise_the_short_number_rule() {
     assert!(
         corroborated_auto > 0,
         "no auto match on a reference in 3000 cases"
+    );
+}
+
+/// Proves the misspelled-reference invariant is not vacuous: the generators produce accepted
+/// 1:1 matches on a misspelled reference, none of them is `auto`, and `auto` 1:1 matches on an
+/// exact reference still occur.
+#[test]
+fn adversarial_inputs_exercise_the_misspelled_reference_rule() {
+    let mut runner = TestRunner::deterministic();
+    let strategy = input_strategy();
+    let (mut misspelled, mut exact_auto) = (0, 0);
+    for _ in 0..3000 {
+        let (invoices, payments, config) = strategy.new_tree(&mut runner).unwrap().current();
+        for m in reconcile(&invoices, &payments, &config).unwrap().matches {
+            if rests_on_misspelled_reference(&m) {
+                misspelled += 1;
+                assert_ne!(m.status, MatchStatus::Auto, "{m:?}");
+            } else if m.kind == MatchKind::OneToOne
+                && m.status == MatchStatus::Auto
+                && m.breakdown.reference == 1.0
+            {
+                exact_auto += 1;
+            }
+        }
+    }
+    assert!(misspelled > 0, "no misspelled 1:1 match in 3000 cases");
+    assert!(
+        exact_auto > 0,
+        "no auto 1:1 match on an exact reference in 3000 cases"
     );
 }
 
