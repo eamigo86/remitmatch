@@ -102,7 +102,8 @@ pub struct MatchConfig {
     /// Score at or above which a match is accepted automatically.
     ///
     /// A match that rests on an invoice number of fewer than 5 characters is also never
-    /// automatic unless its name signal is at least 0.85.
+    /// automatic unless its name signal is at least 0.85, and a 1:1 match whose reference
+    /// signal is above 0 and below 1 (a misspelled reference) is never automatic.
     pub auto_threshold: f64,
     /// Score at or above which a match is proposed for review.
     pub suggest_threshold: f64,
@@ -154,7 +155,8 @@ pub enum MatchStatus {
     /// Accepted automatically.
     ///
     /// Never set for a match that rests on an invoice number of fewer than 5 characters
-    /// when its name signal is below 0.85; such a match is [`MatchStatus::Suggested`].
+    /// when its name signal is below 0.85, nor for a 1:1 match on a misspelled reference
+    /// (reference signal above 0 and below 1); such a match is [`MatchStatus::Suggested`].
     Auto,
     /// Proposed for review.
     Suggested,

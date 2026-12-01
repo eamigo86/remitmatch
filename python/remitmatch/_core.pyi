@@ -204,7 +204,8 @@ class MatchConfig:
             group search.
         auto_threshold: Score at or above which a match is accepted automatically. A match
             that rests on an invoice number of fewer than 5 characters is also never
-            automatic unless its name signal is at least 0.85.
+            automatic unless its name signal is at least 0.85, and a one-to-one match on a
+            misspelled reference (reference signal above 0 and below 1) is never automatic.
         suggest_threshold: Score at or above which a match is proposed for review.
         ambiguity_margin: If a candidate sharing a payment or an invoice scores within this,
             flag ambiguous.
@@ -252,7 +253,8 @@ class MatchConfig:
         """Score at or above which a match is accepted automatically.
 
         A match that rests on an invoice number of fewer than 5 characters is also never
-        automatic unless its name signal is at least 0.85.
+        automatic unless its name signal is at least 0.85, and a one-to-one match on a
+        misspelled reference (reference signal above 0 and below 1) is never automatic.
         """
 
     @property
