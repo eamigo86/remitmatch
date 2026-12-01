@@ -270,9 +270,9 @@ C stream and each value is copied once into the core structs. The core itself is
 
 ## Benchmarks
 
-With the data spread over several scopes, `remitmatch` on all 16 threads of the test machine is 1.87 to 2.41 times faster than pandas + rapidfuzz and 2.14 to 5.08 times faster than pure Python on one-to-one data. On one thread it is about equal to pandas + rapidfuzz at 10,000 payments (0.96 times as long) and 1.22 and 1.15 times slower at 100,000 and 1,000,000, and still 1.19 to 1.84 times faster than pure Python. With one large scope it is 1.40, 1.00 and 1.12 times as fast as pandas + rapidfuzz on all threads. On data with grouped and partial payments it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), and is 1.58, 1.11 and 1.61 times as fast as pandas + rapidfuzz with four scopes but 2.55 to 2.82 times slower with one scope. It is not an order of magnitude faster than a vectorized script (the best ratio measured is 2.41), and the peak memory of `remitmatch` is higher than that of pandas + rapidfuzz at every size.
+With the data spread over several scopes, `remitmatch` on all 16 threads of the test machine is 1.92 to 2.27 times faster than pandas + rapidfuzz and 2.21 to 4.44 times faster than pure Python on one-to-one data. On one thread it takes 0.89 times as long as pandas + rapidfuzz at 10,000 payments and 1.28 and 1.22 times as long at 100,000 and 1,000,000, and is 1.24 to 1.61 times faster than pure Python. With one large scope it is 1.27 times as fast as pandas + rapidfuzz on all threads at 10,000 payments, takes 1.04 times as long at 100,000 and is 1.18 times as fast at 1,000,000. On data with grouped and partial payments it finds more of the true groups (93.1 to 94.9 % against 88.1 to 88.5 %), and is 1.58, 1.11 and 1.60 times as fast as pandas + rapidfuzz with four scopes but 2.11 to 3.00 times slower with one scope. It is not an order of magnitude faster than a vectorized script (the best ratio measured is 2.27), and the peak memory of `remitmatch` is higher than that of pandas + rapidfuzz at every size.
 
-`remitmatch` was compared with two ways of doing the same job in Python on the same synthetic data: a pure Python baseline (standard library only) and a pandas + rapidfuzz baseline. Both are one-to-one matchers written for this benchmark and made as fast as a plain formulation reasonably gets; both run on one thread. `remitmatch` is measured twice, on all 16 threads of the machine (rayon's default) and restricted to one thread (`RAYON_NUM_THREADS=1`). Time is the matching call alone, including the conversion of the answer to groups of ids; peak memory is the whole process. The figures are for a release build of `main` at commit `f9de1dd`, the engine released as `0.1.0a3`; `0.1.0a2` is slower.
+`remitmatch` was compared with two ways of doing the same job in Python on the same synthetic data: a pure Python baseline (standard library only) and a pandas + rapidfuzz baseline. Both are one-to-one matchers written for this benchmark and made as fast as a plain formulation reasonably gets; both run on one thread. `remitmatch` is measured twice, on all 16 threads of the machine (rayon's default) and restricted to one thread (`RAYON_NUM_THREADS=1`). Time is the matching call alone, including the conversion of the answer to groups of ids; peak memory is the whole process. The figures are for a release build of `main` at commit `fccde22`, the engine released as `0.1.0a7`. The number of `auto` matches of `remitmatch` is lower than in an earlier measurement of the engine released as `0.1.0a3`, because later releases changed which matches are `auto`; precision and recall did not change.
 
 ![Run time by number of payments for remitmatch on 16 threads and on 1 thread, pure Python and pandas + rapidfuzz, one-to-one dataset, four scopes](https://raw.githubusercontent.com/eamigo86/remitmatch/main/benchmarks/results/time.png)
 
@@ -280,53 +280,53 @@ Four scopes and two currencies (eight partitions), one-to-one data:
 
 | Payments | Implementation | Threads | Time | Peak memory | Precision | Recall | Precision of `auto` matches (count) |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | remitmatch | 16 | 0.012 s | 171 MB | 100.000 % | 94.81 % | 100.000 % (7,863) |
-| 10,000 | remitmatch | 1 | 0.021 s | 165 MB | 100.000 % | 94.81 % | 100.000 % (7,863) |
-| 10,000 | Pure Python | 1 | 0.026 s | 168 MB | 100.000 % | 94.91 % | n/a |
-| 10,000 | pandas + rapidfuzz | 1 | 0.022 s | 162 MB | 100.000 % | 94.91 % | n/a |
-| 100,000 | remitmatch | 16 | 0.089 s | 381 MB | 100.000 % | 94.79 % | 100.000 % (78,976) |
-| 100,000 | remitmatch | 1 | 0.208 s | 342 MB | 100.000 % | 94.79 % | 100.000 % (78,976) |
-| 100,000 | Pure Python | 1 | 0.328 s | 403 MB | 99.999 % | 94.88 % | n/a |
-| 100,000 | pandas + rapidfuzz | 1 | 0.171 s | 300 MB | 99.999 % | 94.88 % | n/a |
-| 1,000,000 | remitmatch | 16 | 0.952 s | 2,045 MB | 100.000 % | 94.80 % | 100.000 % (790,907) |
-| 1,000,000 | remitmatch | 1 | 2.636 s | 1,779 MB | 100.000 % | 94.80 % | 100.000 % (790,907) |
-| 1,000,000 | Pure Python | 1 | 4.837 s | 2,718 MB | 99.999 % | 94.91 % | n/a |
-| 1,000,000 | pandas + rapidfuzz | 1 | 2.293 s | 1,670 MB | 99.999 % | 94.91 % | n/a |
+| 10,000 | remitmatch | 16 | 0.012 s | 172 MB | 100.000 % | 94.81 % | 100.000 % (7,553) |
+| 10,000 | remitmatch | 1 | 0.021 s | 169 MB | 100.000 % | 94.81 % | 100.000 % (7,553) |
+| 10,000 | Pure Python | 1 | 0.026 s | 167 MB | 100.000 % | 94.91 % | n/a |
+| 10,000 | pandas + rapidfuzz | 1 | 0.024 s | 165 MB | 100.000 % | 94.91 % | n/a |
+| 100,000 | remitmatch | 16 | 0.093 s | 398 MB | 100.000 % | 94.79 % | 100.000 % (75,681) |
+| 100,000 | remitmatch | 1 | 0.228 s | 342 MB | 100.000 % | 94.79 % | 100.000 % (75,681) |
+| 100,000 | Pure Python | 1 | 0.351 s | 405 MB | 99.999 % | 94.88 % | n/a |
+| 100,000 | pandas + rapidfuzz | 1 | 0.179 s | 298 MB | 99.999 % | 94.88 % | n/a |
+| 1,000,000 | remitmatch | 16 | 0.998 s | 2,036 MB | 100.000 % | 94.80 % | 100.000 % (758,206) |
+| 1,000,000 | remitmatch | 1 | 2.753 s | 1,757 MB | 100.000 % | 94.80 % | 100.000 % (758,206) |
+| 1,000,000 | Pure Python | 1 | 4.428 s | 2,742 MB | 99.999 % | 94.91 % | n/a |
+| 1,000,000 | pandas + rapidfuzz | 1 | 2.265 s | 1,637 MB | 99.999 % | 94.91 % | n/a |
 
-On one thread `remitmatch` takes 0.96, 1.22 and 1.15 times as long as pandas + rapidfuzz and 0.84, 0.64 and 0.54 times as long as pure Python on this layout. Going from one thread to all threads speeds `remitmatch` up 1.8 to 2.8 times on one-to-one data and 2.4 to 4.2 times on the mixed dataset.
+On one thread `remitmatch` takes 0.89, 1.28 and 1.22 times as long as pandas + rapidfuzz and 0.80, 0.65 and 0.62 times as long as pure Python on this layout. Going from one thread to all threads speeds `remitmatch` up 1.8 to 2.8 times on one-to-one data and 2.3 to 4.3 times on the mixed dataset.
 
 **Recall.** On one-to-one data `remitmatch` finds slightly fewer of the true matches than the baselines: 94.79 to 94.81 % against 94.88 to 94.91 % with four scopes, and 94.07 to 94.34 % against 94.88 to 94.91 % with one scope. Recall stops near 95 % for every implementation because about 9.5 % of all payments carry no invoice number (5 % of the payments that settle an invoice, plus the unrelated ones the generator adds) and cannot be matched by reference.
 
-**Memory.** With all threads `remitmatch` has a higher peak than pandas + rapidfuzz at every size (171 MB against 162 MB at 10,000 payments, 381 MB against 300 MB at 100,000, 2,045 MB against 1,670 MB at 1,000,000). It is higher than pure Python at 10,000 payments and lower at 100,000 and 1,000,000 (2,045 MB against 2,718 MB).
+**Memory.** With all threads `remitmatch` has a higher peak than pandas + rapidfuzz at every size (172 MB against 165 MB at 10,000 payments, 398 MB against 298 MB at 100,000, 2,036 MB against 1,637 MB at 1,000,000). It is higher than pure Python at 10,000 payments and lower at 100,000 and 1,000,000 (2,036 MB against 2,742 MB).
 
-**Grouped and partial payments.** The baselines cannot match a payment to several invoices or several payments to one invoice. On the `mixed` dataset, which contains both, `remitmatch` finds 93.88 to 94.90 % of the true groups with four scopes and the baselines 88.10 to 88.45 %, with precision of 99.9 % or better for all three. On that dataset `remitmatch` on all threads is 1.58, 1.11 and 1.61 times as fast as pandas + rapidfuzz at the three sizes.
+**Grouped and partial payments.** The baselines cannot match a payment to several invoices or several payments to one invoice. On the `mixed` dataset, which contains both, `remitmatch` finds 93.88 to 94.90 % of the true groups with four scopes and the baselines 88.10 to 88.45 %, with precision of 99.9 % or better for all three. On that dataset `remitmatch` on all threads is 1.58, 1.11 and 1.60 times as fast as pandas + rapidfuzz at the three sizes.
 
-**One large scope.** With one scope and one currency there is one partition, so less of the work can be shared between threads: `remitmatch` on all threads is 1.43 to 1.84 times as fast as on one thread on one-to-one data (four scopes: 1.80 to 2.77). One-to-one data, where it is 1.40, 1.00 and 1.12 times as fast as pandas + rapidfuzz on all threads:
+**One large scope.** With one scope and one currency there is one partition, so less of the work can be shared between threads: `remitmatch` on all threads is 1.21 to 1.84 times as fast as on one thread on one-to-one data (four scopes: 1.78 to 2.76). One-to-one data, where it is 1.27 times as fast as pandas + rapidfuzz on all threads at 10,000 payments, takes 1.04 times as long at 100,000 and is 1.18 times as fast at 1,000,000:
 
 | Payments | Implementation | Threads | Time | Peak memory | Precision | Recall | Precision of `auto` matches (count) |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | remitmatch | 16 | 0.017 s | 172 MB | 100.000 % | 94.34 % | 100.000 % (7,829) |
-| 10,000 | remitmatch | 1 | 0.025 s | 167 MB | 100.000 % | 94.34 % | 100.000 % (7,829) |
-| 10,000 | Pure Python | 1 | 0.029 s | 168 MB | 100.000 % | 94.91 % | n/a |
-| 10,000 | pandas + rapidfuzz | 1 | 0.024 s | 162 MB | 100.000 % | 94.91 % | n/a |
-| 100,000 | remitmatch | 16 | 0.189 s | 355 MB | 100.000 % | 94.19 % | 100.000 % (78,541) |
-| 100,000 | remitmatch | 1 | 0.302 s | 353 MB | 100.000 % | 94.19 % | 100.000 % (78,541) |
-| 100,000 | Pure Python | 1 | 0.417 s | 408 MB | 99.997 % | 94.88 % | n/a |
-| 100,000 | pandas + rapidfuzz | 1 | 0.189 s | 305 MB | 99.997 % | 94.88 % | n/a |
-| 1,000,000 | remitmatch | 16 | 2.205 s | 2,064 MB | 100.000 % | 94.07 % | 100.000 % (785,637) |
-| 1,000,000 | remitmatch | 1 | 4.050 s | 2,023 MB | 100.000 % | 94.07 % | 100.000 % (785,637) |
-| 1,000,000 | Pure Python | 1 | 6.842 s | 2,720 MB | 99.990 % | 94.90 % | n/a |
-| 1,000,000 | pandas + rapidfuzz | 1 | 2.462 s | 1,701 MB | 99.989 % | 94.90 % | n/a |
+| 10,000 | remitmatch | 16 | 0.019 s | 173 MB | 100.000 % | 94.34 % | 100.000 % (7,553) |
+| 10,000 | remitmatch | 1 | 0.023 s | 170 MB | 100.000 % | 94.34 % | 100.000 % (7,553) |
+| 10,000 | Pure Python | 1 | 0.028 s | 167 MB | 100.000 % | 94.91 % | n/a |
+| 10,000 | pandas + rapidfuzz | 1 | 0.024 s | 163 MB | 100.000 % | 94.91 % | n/a |
+| 100,000 | remitmatch | 16 | 0.179 s | 357 MB | 100.000 % | 94.19 % | 100.000 % (75,681) |
+| 100,000 | remitmatch | 1 | 0.268 s | 353 MB | 100.000 % | 94.19 % | 100.000 % (75,681) |
+| 100,000 | Pure Python | 1 | 0.343 s | 402 MB | 99.997 % | 94.88 % | n/a |
+| 100,000 | pandas + rapidfuzz | 1 | 0.173 s | 302 MB | 99.997 % | 94.88 % | n/a |
+| 1,000,000 | remitmatch | 16 | 1.937 s | 2,054 MB | 100.000 % | 94.07 % | 100.000 % (758,206) |
+| 1,000,000 | remitmatch | 1 | 3.573 s | 2,035 MB | 100.000 % | 94.07 % | 100.000 % (758,206) |
+| 1,000,000 | Pure Python | 1 | 6.001 s | 2,608 MB | 99.990 % | 94.90 % | n/a |
+| 1,000,000 | pandas + rapidfuzz | 1 | 2.278 s | 1,686 MB | 99.989 % | 94.90 % | n/a |
 
-On the `mixed` dataset with one scope the times at 1,000,000 payments are 7.267 s for `remitmatch` (all threads), 14.411 s for pure Python and 2.585 s for pandas + rapidfuzz, so `remitmatch` is 2.8 times slower than pandas + rapidfuzz there, with higher recall (93.08 % against 88.43 %); it is 2.55 and 2.82 times slower at 10,000 and 100,000 payments. The full tables, with build times, memory after loading and every run, are in [`benchmarks/README.md`](https://github.com/eamigo86/remitmatch/blob/main/benchmarks/README.md).
+On the `mixed` dataset with one scope the times at 1,000,000 payments are 4.749 s for `remitmatch` (all threads), 12.444 s for pure Python and 2.251 s for pandas + rapidfuzz, so `remitmatch` is 2.1 times slower than pandas + rapidfuzz there, with higher recall (93.08 % against 88.43 %); it is 2.57 and 3.00 times slower at 10,000 and 100,000 payments. The full tables, with build times, memory after loading and every run, are in [`benchmarks/README.md`](https://github.com/eamigo86/remitmatch/blob/main/benchmarks/README.md).
 
 Read the numbers with these caveats:
 
 - The data is synthetic, from a generator that mirrors the noise model of the accuracy tests. The default weights have not been tuned. Precision here says nothing about real bank statements.
 - About 9.5 % of all payments carry no invoice number; in the rest it appears in one of a few formats, which makes an exact dictionary lookup very effective.
 - The baselines hardcode the `INV` prefix of the invoice numbers; `remitmatch` does not need to know it. With any other prefix the baselines find nothing. In an exploratory measurement, not in the results file, a regular expression that accepts any three letters as a prefix made pure Python about 36 % slower and pandas + rapidfuzz about 3 % slower at 100,000 payments, with no measurable difference at 1,000,000.
-- One machine (Apple M3 Max, 16 threads, 128 GB, macOS, Python 3.14), heavily shared with other work: the load average was between 7 and 15 on 16 threads while the benchmark ran. The effect on the 16-thread `remitmatch` and on the single-threaded baselines was not measured. Best of 3 runs up to 100,000 payments and a single run at 1,000,000. The garbage collector was off during every timed call.
-- Build: release build of `main` at commit `f9de1dd`, the engine released as `0.1.0a3`.
+- One machine (Apple M3 Max, 16 threads, 128 GB, macOS, Python 3.14), shared with other work: the load average recorded with each run was between 4.3 and 10.3 on 16 threads (median 6.2) while the benchmark ran. The effect on the 16-thread `remitmatch` and on the single-threaded baselines was not measured. Best of 3 runs up to 100,000 payments and a single run at 1,000,000. The garbage collector was off during every timed call.
+- Build: release build of `main` at commit `fccde22`, the engine released as `0.1.0a7`: the tag `v0.1.0-alpha.7` is commit `94bb7ef`, and `fccde22` adds only one documentation line to it.
 - reconPy, which the RFC mentions, is not included: it only takes a percentage tolerance and joins on exact columns, so it cannot express "within 300 minor units" and would build every pair within a scope. See [`benchmarks/README.md`](https://github.com/eamigo86/remitmatch/blob/main/benchmarks/README.md).
 
 To reproduce: `uv sync --group bench`, `uv run --no-sync maturin develop --release`, then `uv run --no-sync python benchmarks/run.py --remitmatch-build release --commit "$(git rev-parse --short HEAD)"`. The details are in `benchmarks/README.md`.
